@@ -93,7 +93,11 @@ const Net = (() => {
   }
 
   // ---- Room health check: detect empty rooms and re-elect host ----
+  // Only runs during discovery phase (before WebRTC connections established)
   async function checkRoomHealth() {
+    // Skip health checks once we have active WebRTC connections
+    if (connectedPeers.size > 0) return;
+    
     try {
       const room = await dbGet(`rooms/${roomCode}`);
       if (!room) {
@@ -160,9 +164,9 @@ const Net = (() => {
     }
   }
 
-  // Start periodic health checks (every 15 seconds)
+  // Start periodic health checks (every 30 seconds, only during discovery)
   function startHealthCheck() {
-    healthCheckTimer = setInterval(checkRoomHealth, 15000);
+    healthCheckTimer = setInterval(checkRoomHealth, 30000);
   }
 
   // ---- Signaling paths ----
@@ -175,7 +179,8 @@ const Net = (() => {
     return `rooms/${roomCode}/sig/${pairKey(localPeerId, peerId)}`;
   }
 
-  // ---- Poll room for new peers ----
+  // ---- Poll room for new peers (signaling only — discovery phase) ----
+  // Once connected, all state sync happens over WebRTC data channels
   function startPolling() {
     pollTimer = setInterval(async () => {
       try {
@@ -215,7 +220,7 @@ const Net = (() => {
       } catch (e) {
         console.warn('Poll error:', e);
       }
-    }, 2000);
+    }, 5000); // Reduced from 2s to 5s to cut bandwidth
   }
 
   // ---- Create a peer connection (offerer side creates the offer) ----
@@ -287,6 +292,7 @@ const Net = (() => {
   }
 
   // ---- Listen for incoming offers, answers, and ICE candidates ----
+  // This is the ONLY thing that should use RTDB after initial connection
   function listenForSignals() {
     signalTimer = setInterval(async () => {
       try {
@@ -321,7 +327,7 @@ const Net = (() => {
           }
         }
       } catch (e) { /* ignore */ }
-    }, 1500);
+    }, 3000); // Reduced from 1.5s to 3s
   }
 
   // Set remote description then flush any buffered ICE candidates
