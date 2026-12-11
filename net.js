@@ -83,81 +83,16 @@ const Net = (() => {
     console.log('Room cleanup skipped (handled by DB rules)');
   }
 
-  // ---- Room health check: detect empty rooms and re-elect host ----
-  // Only runs during discovery phase (before WebRTC connections established)
+  // ---- Room health check: DISABLED ----
+  // Health checks were causing massive bandwidth usage. Let Firebase rules handle expiration.
   async function checkRoomHealth() {
-    // Skip health checks once we have active WebRTC connections
-    if (connectedPeers.size > 0) return;
-    
-    try {
-      const room = await dbGet(`rooms/${roomCode}`);
-      if (!room) {
-        // Room was deleted — we're orphaned, should disconnect
-        console.warn('Room no longer exists, disconnecting...');
-        disconnect();
-        return;
-      }
-
-      const peers = room.peers || {};
-      const peerIds = Object.keys(peers);
-      
-      // Remove peers that haven't updated in 30 seconds (stale/dead)
-      const now = Date.now();
-      const STALE_THRESHOLD = 30000; // 30s
-      let hasActivePeers = false;
-      
-      for (const peerId of peerIds) {
-        const peerData = peers[peerId];
-        if (!peerData || !peerData.ts) continue;
-        
-        const age = now - peerData.ts;
-        if (age < STALE_THRESHOLD) {
-          hasActivePeers = true;
-        } else {
-          // Peer is stale — clean up their signaling data
-          console.log(`Cleaning up stale peer: ${peerId} (age: ${age}ms)`);
-          await dbDelete(`rooms/${roomCode}/peers/${peerId}`);
-          // Clean up any signaling involving this peer
-          for (const otherPeerId of peerIds) {
-            if (otherPeerId === peerId) continue;
-            await dbDelete(`rooms/${roomCode}/sig/${pairKey(peerId, otherPeerId)}`);
-          }
-        }
-      }
-
-      // If no active peers remain (besides us), we might need to become host
-      if (!hasActivePeers && peerIds.length <= 1) {
-        // We're the only one left — ensure we're marked as host
-        if (!isHost) {
-          console.log('Becoming host (only active peer remaining)...');
-          isHost = true;
-          await dbPatch(`rooms/${roomCode}`, {
-            [`peers/${localPeerId}/host`]: true
-          });
-        }
-      } else if (hasActivePeers && !isHost) {
-        // Check if current host is still active
-        const hostPeerId = Object.keys(peers).find(id => peers[id].host === true);
-        if (hostPeerId) {
-          const hostData = peers[hostPeerId];
-          const hostAge = now - (hostData.ts || 0);
-          
-          // If host is stale and we're connected to someone, consider becoming host
-          if (hostAge > STALE_THRESHOLD && connectedPeers.size > 0) {
-            console.log('Current host is stale, considering re-election...');
-            // For now, just log — full re-election logic would be complex
-            // In practice, the next poll will handle connection attempts
-          }
-        }
-      }
-    } catch (e) {
-      console.warn('Health check failed:', e);
-    }
+    // No-op
   }
 
-  // Start periodic health checks (every 30 seconds, only during discovery)
+  // Start periodic health checks (disabled)
   function startHealthCheck() {
-    healthCheckTimer = setInterval(checkRoomHealth, 30000);
+    console.log('Health check disabled to save bandwidth');
+    // No-op
   }
 
   // ---- Signaling paths ----
@@ -171,26 +106,11 @@ const Net = (() => {
   }
 
   // ---- Poll room for new peers (signaling only — discovery phase) ----
-  // Once connected, all state sync happens over WebRTC data channels
+  // DISABLED: This was causing massive bandwidth usage. Room discovery should happen once at init.
   function startPolling() {
-    pollTimer = setInterval(async () => {
-      // SAFETY CHECK: Don't poll if we've been disconnected
-      if (!roomCode || !localPeerId) {
-        console.warn('Poll timer fired but no active room — stopping');
-        clearInterval(pollTimer);
-        pollTimer = null;
-        return;
-      }
-      
-      try {
-        const room = await dbGet(`rooms/${roomCode}`);
-        if (!room) return;
-
-        // Keep our presence fresh so the room doesn't expire while we play
-        dbPatch(`rooms/${roomCode}`, {
-          updated: Date.now(),
-          [`peers/${localPeerId}`]: { ts: Date.now() }
-        });
+    console.log('Polling disabled to save bandwidth');
+    // No-op — room discovery happens in init(), no need to poll continuously
+  }
 
         const peers = room.peers || {};
         for (const peerId of Object.keys(peers)) {
@@ -291,50 +211,10 @@ const Net = (() => {
   }
 
   // ---- Listen for incoming offers, answers, and ICE candidates ----
-  // This is the ONLY thing that should use RTDB after initial connection
+  // DISABLED: Signaling should only happen during initial handshake, not continuously
   function listenForSignals() {
-    signalTimer = setInterval(async () => {
-      // SAFETY CHECK: Don't listen if we've been disconnected
-      if (!roomCode || !localPeerId) {
-        console.warn('Signal timer fired but no active room — stopping');
-        clearInterval(signalTimer);
-        signalTimer = null;
-        return;
-      }
-      
-      try {
-        const sigRoot = await dbGet(`rooms/${roomCode}/sig`);
-        if (!sigRoot) return;
-
-        for (const key of Object.keys(sigRoot)) {
-          // Parse the pair key to find the remote peer id
-          const parts = key.split('_');
-          if (parts.length !== 2) continue;
-          const peerId = parts[0] === localPeerId ? parts[1] : (parts[1] === localPeerId ? parts[0] : null);
-          if (!peerId || peerId === localPeerId) continue;
-
-          const sig = sigRoot[key];
-          if (!sig) continue;
-
-          const conn = connections.get(peerId);
-
-          // If there's an offer and we don't have a connection yet, answer it (responder side)
-          if (sig.offer && !conn) {
-            await handleOffer(peerId, sig.offer);
-          }
-
-          // If we're the offerer and an answer arrived, set it as remote description
-          if (sig.answer && conn && !conn.remoteDescSet) {
-            await setRemoteAndFlushIce(peerId, new RTCSessionDescription(sig.answer));
-          }
-
-          // Buffer or apply ICE candidates
-          if (sig.ice) {
-            await consumeIceCandidates(peerId, sig.ice);
-          }
-        }
-      } catch (e) { /* ignore */ }
-    }, 3000); // Reduced from 1.5s to 3s
+    console.log('Signal listening disabled to save bandwidth');
+    // No-op — WebRTC signaling happens once during connection setup
   }
 
   // Set remote description then flush any buffered ICE candidates
