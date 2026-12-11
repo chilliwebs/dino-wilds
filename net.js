@@ -106,16 +106,30 @@ const Net = (() => {
   }
 
   // ---- Poll room for new peers (signaling only — discovery phase) ----
-  // DISABLED: This was causing massive bandwidth usage. Room discovery should happen once at init.
+  // Reads ONLY our own room (rooms/${roomCode}) every 2.5s while in a game.
+  // This is a tiny read (a few hundred bytes) and lets late-joiners be discovered.
+  // It stops entirely on disconnect() and self-clears if we're no longer in a room.
   function startPolling() {
-    console.log('Polling disabled to save bandwidth');
-    // No-op — room discovery happens in init(), no need to poll continuously
-  }
+    if (pollTimer) clearInterval(pollTimer);
+    const POLL_MS = 2500;
+    pollTimer = setInterval(async () => {
+      // Safety: stop if we've left the room (prevents orphaned timers)
+      if (!roomCode || !localPeerId) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+        return;
+      }
+      try {
+        const room = await dbGet(`rooms/${roomCode}`);
+        if (!room) return;
+
+        // Keep our heartbeat fresh so we aren't seen as stale
+        dbPatch(`rooms/${roomCode}/peers/${localPeerId}`, { ts: Date.now() });
 
         const peers = room.peers || {};
         for (const peerId of Object.keys(peers)) {
           if (peerId === localPeerId) continue;
-          
+
           // Skip peers that are stale (haven't updated in 30s)
           const peerData = peers[peerId];
           if (!peerData || !peerData.ts) continue;
@@ -139,7 +153,7 @@ const Net = (() => {
       } catch (e) {
         console.warn('Poll error:', e);
       }
-    }, 5000); // Reduced from 2s to 5s to cut bandwidth
+    }, POLL_MS);
   }
 
   // ---- Create a peer connection (offerer side creates the offer) ----
@@ -211,10 +225,57 @@ const Net = (() => {
   }
 
   // ---- Listen for incoming offers, answers, and ICE candidates ----
-  // DISABLED: Signaling should only happen during initial handshake, not continuously
+  // Reads ONLY our room's signaling subtree (rooms/${roomCode}/sig) every 2s while
+  // in a game. Needed so the responder receives the offerer's offer + ICE, and so
+  // the offerer receives the answer. Scoped to our room only (small read).
+  // Stops entirely on disconnect() and self-clears if we're no longer in a room.
   function listenForSignals() {
-    console.log('Signal listening disabled to save bandwidth');
-    // No-op — WebRTC signaling happens once during connection setup
+    if (signalTimer) clearInterval(signalTimer);
+    const SIG_MS = 2000;
+    signalTimer = setInterval(async () => {
+      // Safety: stop if we've left the room (prevents orphaned timers)
+      if (!roomCode || !localPeerId) {
+        clearInterval(signalTimer);
+        signalTimer = null;
+        return;
+      }
+      try {
+        const sigRoot = await dbGet(`rooms/${roomCode}/sig`);
+        if (!sigRoot) return;
+
+        for (const key of Object.keys(sigRoot)) {
+          const parts = key.split('_');
+          if (parts.length !== 2) continue;
+          // Only process pairs that involve us
+          if (parts[0] !== localPeerId && parts[1] !== localPeerId) continue;
+          const otherPeer = parts[0] === localPeerId ? parts[1] : parts[0];
+          const sig = sigRoot[key];
+          if (!sig) continue;
+
+          // Handle an incoming offer (we are the responder).
+          // The offer is stored as sig.offer = {type, sdp}; sig.from is a sibling field.
+          if (sig.offer && sig.from === otherPeer && !connections.has(otherPeer)) {
+            await handleOffer(otherPeer, sig.offer);
+          }
+
+          // Handle an incoming answer (we are the offerer)
+          if (sig.answer && sig.from === otherPeer) {
+            const conn = connections.get(otherPeer);
+            if (conn && conn.pc && !conn.remoteDescSet) {
+              await setRemoteAndFlushIce(otherPeer, new RTCSessionDescription(sig.answer));
+            }
+          }
+
+          // Consume any new ICE candidates from the other peer
+          // (ice map is keyed by sender peer id; the other peer's candidates live under their id)
+          if (sig.ice && sig.ice[otherPeer]) {
+            await consumeIceCandidates(otherPeer, sig.ice[otherPeer]);
+          }
+        }
+      } catch (e) {
+        console.warn('Signal poll error:', e);
+      }
+    }, SIG_MS);
   }
 
   // Set remote description then flush any buffered ICE candidates

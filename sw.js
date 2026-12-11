@@ -1,5 +1,5 @@
 // Dino Wilds service worker - enables offline play
-const CACHE_NAME = 'dino-wilds-v2'; // bump this on every deploy to invalidate old caches
+const CACHE_NAME = 'dino-wilds-v3'; // bump this on every deploy to invalidate old caches
 const ASSETS = [
   './',
   './index.html',
@@ -31,6 +31,13 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
   const isJsOrCss = url.pathname.endsWith('.js') || url.pathname.endsWith('.css');
+
+  // NEVER cache or intercept API / cross-origin requests (e.g. Firebase RTDB signaling).
+  // These must always hit the network so multiplayer signaling stays fresh.
+  const isCrossOrigin = url.origin !== location.origin;
+  if (isCrossOrigin || url.hostname.includes('firebaseio')) {
+    return; // let the browser handle it normally (no service-worker caching)
+  }
 
   // Network-first for JS/CSS (critical for multiplayer + fixes), cache fallback for offline
   if (isJsOrCss) {
