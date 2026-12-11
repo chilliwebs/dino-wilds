@@ -355,16 +355,15 @@ window.addEventListener('pointerdown', ensureMenuMusic, { once: true });
 // ---- Multiplayer room screen elements ----
 const roomScreen = document.getElementById('roomScreen');
 const multiplayerBtn = document.getElementById('multiplayerBtn');
-const createRoomBtn = document.getElementById('createRoomBtn');
-const joinRoomBtn = document.getElementById('joinRoomBtn');
-const joinRoomInput = document.getElementById('joinRoomInput');
-const roomCodeDisplay = document.getElementById('roomCodeDisplay');
-const roomCodeValue = document.getElementById('roomCodeValue');
-const copyRoomBtn = document.getElementById('copyRoomBtn');
+const roomCodeInput = document.getElementById('roomCodeInput');
+const joinOrCreateBtn = document.getElementById('joinOrCreateBtn');
+const roomStatus = document.getElementById('roomStatus');
+const roomStatusText = document.getElementById('roomStatusText');
 const backFromRoomBtn = document.getElementById('backFromRoomBtn');
 
 let currentRoomCode = null;
 let isMultiplayerMode = false;
+let isHost = false;
 
 playBtn.addEventListener('click', () => {
   ensureMenuMusic();
@@ -379,12 +378,26 @@ multiplayerBtn.addEventListener('click', () => {
   roomScreen.classList.add('active');
 });
 
-createRoomBtn.addEventListener('click', () => {
-  // Generate a simple room code
-  const code = Math.random().toString(36).substring(2, 10).toUpperCase();
+joinOrCreateBtn.addEventListener('click', () => {
+  let code = roomCodeInput.value.trim().toUpperCase();
+  
+  // If empty, generate a random code
+  if (!code || code.length < 4) {
+    code = Math.random().toString(36).substring(2, 10).toUpperCase();
+    roomCodeInput.value = code;
+  }
+  
   currentRoomCode = code;
-  roomCodeValue.textContent = code;
-  roomCodeDisplay.classList.remove('hidden');
+  
+  // Determine if we're hosting (first person with this code)
+  // For now, assume the first person to enter a code becomes host
+  isHost = true; // Simplified - in real implementation, check if room exists
+  
+  // Show status
+  roomStatusText.textContent = isHost ? 
+    `🏠 Hosting room: ${code} — Share this code with friends!` : 
+    `🔗 Joining room: ${code}...`;
+  roomStatus.classList.remove('hidden');
   
   // Initialize networking
   Net.init(code);
@@ -394,31 +407,7 @@ createRoomBtn.addEventListener('click', () => {
   setTimeout(() => {
     roomScreen.classList.remove('active');
     selectScreen.classList.add('active');
-  }, 1500);
-});
-
-joinRoomBtn.addEventListener('click', () => {
-  const code = joinRoomInput.value.trim().toUpperCase();
-  if (code.length < 4) {
-    alert('Please enter a valid room code');
-    return;
-  }
-  currentRoomCode = code;
-  Net.init(code);
-  isMultiplayerMode = true;
-  
-  // Go to dino selection
-  roomScreen.classList.remove('active');
-  selectScreen.classList.add('active');
-});
-
-copyRoomBtn.addEventListener('click', () => {
-  navigator.clipboard.writeText(currentRoomCode).then(() => {
-    copyRoomBtn.textContent = '✓';
-    setTimeout(() => {
-      copyRoomBtn.textContent = '📋';
-    }, 2000);
-  });
+  }, 2000);
 });
 
 backFromRoomBtn.addEventListener('click', () => {

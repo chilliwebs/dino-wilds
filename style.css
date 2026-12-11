@@ -397,6 +397,31 @@ h1 {
   border-color: var(--accent);
 }
 
+.room-status {
+  margin-top: 16px;
+  padding: 12px;
+  background: rgba(74, 222, 128, 0.1);
+  border: 2px solid var(--accent);
+  border-radius: 8px;
+  color: var(--accent);
+  font-weight: bold;
+}
+
+.room-status.hidden {
+  display: none;
+}
+
+.room-info {
+  margin: 20px 0;
+  padding: 16px;
+  background: var(--bg-panel);
+  border: 1px solid #334155;
+  border-radius: 12px;
+  color: var(--muted);
+  font-size: 0.9rem;
+  line-height: 1.5;
+}
+
 .play-btn.secondary {
   background: linear-gradient(135deg, #3b82f6, #2563eb);
   margin-top: 12px;
