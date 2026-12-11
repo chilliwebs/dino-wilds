@@ -297,6 +297,115 @@ h1 {
   border-color: var(--accent);
 }
 
+/* ---------- Multiplayer room screen ---------- */
+#roomScreen {
+  align-items: center;
+  justify-content: center;
+  background:
+    radial-gradient(circle at 30% 20%, rgba(74, 222, 128, 0.1), transparent 40%),
+    radial-gradient(circle at 70% 80%, rgba(56, 189, 248, 0.1), transparent 40%),
+    var(--bg-dark);
+}
+
+.room-options {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  margin: 24px 0;
+  max-width: 400px;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.room-section {
+  background: var(--bg-panel);
+  border: 2px solid #334155;
+  border-radius: 16px;
+  padding: 24px;
+}
+
+.room-section h3 {
+  color: var(--accent);
+  margin-bottom: 16px;
+  font-size: 1.2rem;
+}
+
+.room-divider {
+  text-align: center;
+  color: var(--muted);
+  font-weight: bold;
+  font-size: 1.1rem;
+}
+
+.room-code {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 16px;
+  padding: 12px;
+  background: rgba(74, 222, 128, 0.1);
+  border: 2px solid var(--accent);
+  border-radius: 8px;
+}
+
+.room-code.hidden {
+  display: none;
+}
+
+.room-label {
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.room-code-value {
+  font-family: 'Courier New', monospace;
+  font-size: 1.3rem;
+  font-weight: bold;
+  color: var(--accent);
+  letter-spacing: 2px;
+}
+
+.copy-btn {
+  background: none;
+  border: none;
+  font-size: 1.2rem;
+  cursor: pointer;
+  padding: 4px;
+  transition: transform 0.15s ease;
+}
+
+.copy-btn:hover {
+  transform: scale(1.2);
+}
+
+.room-input {
+  width: 100%;
+  padding: 12px;
+  margin-bottom: 12px;
+  background: var(--bg-dark);
+  border: 2px solid #334155;
+  border-radius: 8px;
+  color: var(--text);
+  font-size: 1.1rem;
+  text-align: center;
+  letter-spacing: 2px;
+  text-transform: uppercase;
+}
+
+.room-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.play-btn.secondary {
+  background: linear-gradient(135deg, #3b82f6, #2563eb);
+  margin-top: 12px;
+}
+
+.play-btn.secondary:hover {
+  box-shadow: 0 8px 30px rgba(59, 130, 246, 0.35);
+}
+
 /* ---------- Dino selection screen ---------- */
 #selectScreen {
   align-items: center;

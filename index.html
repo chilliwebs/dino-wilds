@@ -16,7 +16,8 @@
       <div class="hero-dino">🦖</div>
       <h1>Dino <span class="accent">Wilds</span></h1>
       <p class="tagline">An open world of pixelated biomes.<br/>Eat food. Drink water. Survive.</p>
-      <button id="playBtn" class="play-btn">▶ PLAY</button>
+      <button id="playBtn" class="play-btn">▶ PLAY SOLO</button>
+      <button id="multiplayerBtn" class="play-btn secondary">🌐 MULTIPLAYER</button>
       <div class="how-to">
         <h3>How to play</h3>
         <ul>
@@ -26,8 +27,35 @@
           <li>🌲 Explore 8 biomes: grass, forest, desert, snow, swamp, mountains &amp; beaches</li>
           <li>🦕 Meet 7 dinosaur species roaming their home biomes</li>
           <li>💀 Hunger or thirst hits zero? Game over.</li>
+          <li>🌐 Play with friends using room codes!</li>
         </ul>
       </div>
+    </div>
+  </div>
+
+  <!-- Multiplayer room screen -->
+  <div id="roomScreen" class="screen">
+    <div class="select-wrap">
+      <h2>🌐 Multiplayer</h2>
+      <p class="tagline">Create or join a room to play with friends</p>
+      <div class="room-options">
+        <div class="room-section">
+          <h3>Create Room</h3>
+          <button id="createRoomBtn" class="play-btn small">Create New Room</button>
+          <div id="roomCodeDisplay" class="room-code hidden">
+            <span class="room-label">Room Code:</span>
+            <span id="roomCodeValue" class="room-code-value"></span>
+            <button id="copyRoomBtn" class="copy-btn">📋</button>
+          </div>
+        </div>
+        <div class="room-divider">OR</div>
+        <div class="room-section">
+          <h3>Join Room</h3>
+          <input type="text" id="joinRoomInput" class="room-input" placeholder="Enter room code" maxlength="8" />
+          <button id="joinRoomBtn" class="play-btn small">Join Room</button>
+        </div>
+      </div>
+      <button id="backFromRoomBtn" class="ghost-btn">← Back to Menu</button>
     </div>
   </div>
 
@@ -89,6 +117,7 @@
   <button id="muteBtn" class="mute-btn" title="Toggle sound">🔊</button>
 
   <script src="audio.js"></script>
+  <script src="net.js"></script>
   <script src="game.js"></script>
   <script>
     // Register service worker for offline play

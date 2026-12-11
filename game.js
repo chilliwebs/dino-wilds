@@ -352,11 +352,81 @@ function ensureMenuMusic() {
 }
 window.addEventListener('pointerdown', ensureMenuMusic, { once: true });
 
+// ---- Multiplayer room screen elements ----
+const roomScreen = document.getElementById('roomScreen');
+const multiplayerBtn = document.getElementById('multiplayerBtn');
+const createRoomBtn = document.getElementById('createRoomBtn');
+const joinRoomBtn = document.getElementById('joinRoomBtn');
+const joinRoomInput = document.getElementById('joinRoomInput');
+const roomCodeDisplay = document.getElementById('roomCodeDisplay');
+const roomCodeValue = document.getElementById('roomCodeValue');
+const copyRoomBtn = document.getElementById('copyRoomBtn');
+const backFromRoomBtn = document.getElementById('backFromRoomBtn');
+
+let currentRoomCode = null;
+let isMultiplayerMode = false;
+
 playBtn.addEventListener('click', () => {
   ensureMenuMusic();
+  isMultiplayerMode = false;
   landing.classList.remove('active');
   selectScreen.classList.add('active');
 });
+
+multiplayerBtn.addEventListener('click', () => {
+  ensureMenuMusic();
+  landing.classList.remove('active');
+  roomScreen.classList.add('active');
+});
+
+createRoomBtn.addEventListener('click', () => {
+  // Generate a simple room code
+  const code = Math.random().toString(36).substring(2, 10).toUpperCase();
+  currentRoomCode = code;
+  roomCodeValue.textContent = code;
+  roomCodeDisplay.classList.remove('hidden');
+  
+  // Initialize networking
+  Net.init(code);
+  isMultiplayerMode = true;
+  
+  // After a short delay, go to dino selection
+  setTimeout(() => {
+    roomScreen.classList.remove('active');
+    selectScreen.classList.add('active');
+  }, 1500);
+});
+
+joinRoomBtn.addEventListener('click', () => {
+  const code = joinRoomInput.value.trim().toUpperCase();
+  if (code.length < 4) {
+    alert('Please enter a valid room code');
+    return;
+  }
+  currentRoomCode = code;
+  Net.init(code);
+  isMultiplayerMode = true;
+  
+  // Go to dino selection
+  roomScreen.classList.remove('active');
+  selectScreen.classList.add('active');
+});
+
+copyRoomBtn.addEventListener('click', () => {
+  navigator.clipboard.writeText(currentRoomCode).then(() => {
+    copyRoomBtn.textContent = '✓';
+    setTimeout(() => {
+      copyRoomBtn.textContent = '📋';
+    }, 2000);
+  });
+});
+
+backFromRoomBtn.addEventListener('click', () => {
+  roomScreen.classList.remove('active');
+  landing.classList.add('active');
+  AudioSys.menuMusicOn();
+});
+
 backBtn.addEventListener('click', () => {
   selectScreen.classList.remove('active');
   landing.classList.add('active');
@@ -559,6 +629,11 @@ function update(dt) {
   dino.x = Math.max(8, Math.min(WORLD_W * TILE - 8, dino.x));
   dino.y = Math.max(8, Math.min(WORLD_H * TILE - 8, dino.y));
 
+  // Broadcast position to other players in multiplayer mode
+  if (isMultiplayerMode && Net.isConnected()) {
+    Net.broadcastState(dino.x, dino.y);
+  }
+
   // Hunger & thirst drain (gentle, so exploration is the focus)
   hunger -= (0.8 + elapsed * 0.005) * dt;
   thirst -= (1.1 + elapsed * 0.005) * dt;
@@ -743,6 +818,33 @@ function draw() {
   // Player dino — T-Rex seen from behind
   drawDino(Math.floor(dino.x - camX), Math.floor(dino.y - camY));
 
+  // Remote players (multiplayer)
+  if (isMultiplayerMode && Net.isConnected()) {
+    const remotePlayers = Net.getRemotePlayers();
+    for (const player of remotePlayers) {
+      // Draw remote player's dino
+      const remoteDino = {
+        x: player.x,
+        y: player.y,
+        speed: 55,
+        moving: false,
+        bob: 0,
+        facing: 1,
+        shape: 'chubby', // Default shape for now
+        body: '#a9e8a4',
+        light: '#bdeeb8',
+        dark: '#8fd68a',
+        shade: '#6aa864',
+        belly: '#f5d97a',
+        bellyLine: '#e8c95f',
+        spike: '#86d486',
+        spikeTip: '#a8e6a3',
+        cheek: '#f9b8c4'
+      };
+      drawDino(Math.floor(player.x - camX), Math.floor(player.y - camY), remoteDino);
+    }
+  }
+
   // Particles
   for (const p of particles) {
     bctx.globalAlpha = Math.max(0, p.life / p.maxLife);
@@ -876,15 +978,16 @@ function drawCuteFace(p, fx, fy) {
 
 // Player dino — dispatched by body shape. All shapes are cute, side-view,
 // face right, and get mirrored when walking left.
-function drawDino(sx, sy) {
-  if (dino.faceX === undefined) dino.faceX = 1;
-  const p = selectedDino;
+function drawDino(sx, sy, customDino = null) {
+  const d = customDino || dino;
+  if (d.faceX === undefined) d.faceX = 1;
+  const p = customDino ? customDino : selectedDino;
 
-  const bob = Math.sin(dino.bob) * 1;
+  const bob = Math.sin(d.bob) * 1;
   const y = sy + bob;
-  const f = dino.faceX;
-  const sway = dino.moving ? Math.round(Math.sin(dino.bob) * 1) : 0;
-  const legOff = dino.moving ? (Math.floor(dino.bob * 2) % 2) : 0;
+  const f = d.faceX;
+  const sway = d.moving ? Math.round(Math.sin(d.bob) * 1) : 0;
+  const legOff = d.moving ? (Math.floor(d.bob * 2) % 2) : 0;
 
   bctx.save();
   bctx.translate(sx, y);
