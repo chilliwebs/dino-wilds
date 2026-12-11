@@ -204,6 +204,14 @@ const Net = (() => {
             await ensureConnection(peerId);
           }
         }
+
+        // Clean up connections to peers that no longer exist in the room
+        for (const peerId of Array.from(connections.keys())) {
+          if (!peers[peerId]) {
+            console.log('Peer no longer in room, cleaning up connection:', peerId);
+            handlePeerDisconnect(peerId);
+          }
+        }
       } catch (e) {
         console.warn('Poll error:', e);
       }
@@ -368,6 +376,12 @@ const Net = (() => {
   }
 
   async function handleOffer(peerId, offer) {
+    // If we already have a connection to this peer, ignore the stale offer
+    if (connections.has(peerId)) {
+      console.log('Ignoring stale offer from peer we are already connected to:', peerId);
+      return;
+    }
+
     const pc = new RTCPeerConnection(ICE_CONFIG);
     const conn = { pc, channel: null, remoteDescSet: false };
     connections.set(peerId, conn);
@@ -395,18 +409,27 @@ const Net = (() => {
       }
     };
 
-    await pc.setRemoteDescription(new RTCSessionDescription(offer));
-    conn.remoteDescSet = true;
-    const answer = await pc.createAnswer();
-    await pc.setLocalDescription(answer);
-    
-    // Wait for ICE gathering to complete so all candidates are in the SDP
-    await waitForIceGatheringComplete(pc);
-    
-    await dbPatch(sigPath(peerId), {
-      answer: { type: pc.localDescription.type, sdp: pc.localDescription.sdp },
-      from: localPeerId
-    });
+    try {
+      await pc.setRemoteDescription(new RTCSessionDescription(offer));
+      conn.remoteDescSet = true;
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+      
+      // Wait for ICE gathering to complete so all candidates are in the SDP
+      await waitForIceGatheringComplete(pc);
+      
+      await dbPatch(sigPath(peerId), {
+        answer: { type: pc.localDescription.type, sdp: pc.localDescription.sdp },
+        from: localPeerId
+      });
+    } catch (e) {
+      console.warn('Failed to handle offer from', peerId, ':', e);
+      // Clean up the failed connection
+      connections.delete(peerId);
+      iceBuffer.delete(peerId);
+      seenIce.delete(peerId);
+      if (pc) pc.close();
+    }
   }
 
   function setupDataChannel(channel, peerId) {
@@ -430,7 +453,22 @@ const Net = (() => {
         if (onPlayerJoinCallback) onPlayerJoinCallback(peerId, data.player);
         break;
       case 'state':
-        if (remotePlayers.has(peerId)) {
+        // Always update or create the remote player entry (not just if it exists)
+        if (!remotePlayers.has(peerId)) {
+          remotePlayers.set(peerId, {
+            id: peerId,
+            x: data.x,
+            y: data.y,
+            faceX: data.faceX || 1,
+            dinoId: data.dinoId || 'soury',
+            name: data.name || 'Player',
+            hunger: data.hunger || 1,
+            thirst: data.thirst || 1,
+            moving: false,
+            lastUpdate: Date.now()
+          });
+          if (onPlayerJoinCallback) onPlayerJoinCallback(peerId, remotePlayers.get(peerId));
+        } else {
           const rp = remotePlayers.get(peerId);
           // Detect movement by comparing position delta
           const dx = Math.abs(data.x - rp.x);
