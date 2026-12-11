@@ -21,10 +21,14 @@ const Net = (() => {
   let pollTimer = null;
   let signalTimer = null;
 
-  // peerId -> { pc, channel, polite }
+  // peerId -> { pc, channel, remoteDescSet }
   const connections = new Map();
   // peerId -> { x, y, dinoId, name, lastUpdate }
   const remotePlayers = new Map();
+  // peerId -> array of buffered ICE candidates (flushed once remote desc is set)
+  const iceBuffer = new Map();
+  // peerId -> Set of already-applied candidate keys
+  const seenIce = new Map();
 
   let onDataCallback = null;
   let onPlayerJoinCallback = null;
@@ -111,7 +115,9 @@ const Net = (() => {
         const peers = room.peers || {};
         for (const peerId of Object.keys(peers)) {
           if (peerId === localPeerId) continue;
-          if (!connections.has(peerId)) {
+          // Only the OFFERER proactively creates a connection.
+          // The responder waits for an offer via listenForSignals.
+          if (amIOfferer(peerId) && !connections.has(peerId)) {
             await ensureConnection(peerId);
           }
         }
@@ -126,8 +132,10 @@ const Net = (() => {
     if (connections.has(peerId)) return;
 
     const pc = new RTCPeerConnection(ICE_CONFIG);
-    const conn = { pc, channel: null };
+    const conn = { pc, channel: null, remoteDescSet: false };
     connections.set(peerId, conn);
+    iceBuffer.set(peerId, []);
+    seenIce.set(peerId, new Set());
 
     pc.onicecandidate = (event) => {
       if (event.candidate) {
@@ -152,14 +160,40 @@ const Net = (() => {
       setupDataChannel(channel, peerId);
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
+      
+      // Wait for ICE gathering to complete so all candidates are in the SDP
+      await waitForIceGatheringComplete(pc);
+      
       await dbPatch(sigPath(peerId), {
-        offer: { type: offer.type, sdp: offer.sdp },
+        offer: { type: pc.localDescription.type, sdp: pc.localDescription.sdp },
         from: localPeerId
       });
     }
   }
 
-  // ---- Listen for incoming offers + ICE candidates ----
+  // Helper: wait until ICE gathering is complete (or timeout after 3s)
+  function waitForIceGatheringComplete(pc) {
+    return new Promise((resolve) => {
+      if (pc.iceGatheringState === 'complete') {
+        resolve();
+        return;
+      }
+      const timeout = setTimeout(() => {
+        pc.removeEventListener('icegatheringstatechange', handler);
+        resolve();
+      }, 3000);
+      const handler = () => {
+        if (pc.iceGatheringState === 'complete') {
+          clearTimeout(timeout);
+          pc.removeEventListener('icegatheringstatechange', handler);
+          resolve();
+        }
+      };
+      pc.addEventListener('icegatheringstatechange', handler);
+    });
+  }
+
+  // ---- Listen for incoming offers, answers, and ICE candidates ----
   function listenForSignals() {
     signalTimer = setInterval(async () => {
       try {
@@ -176,12 +210,19 @@ const Net = (() => {
           const sig = sigRoot[key];
           if (!sig) continue;
 
-          // If there's an offer and we don't have a connection yet, answer it
-          if (sig.offer && !connections.has(peerId)) {
+          const conn = connections.get(peerId);
+
+          // If there's an offer and we don't have a connection yet, answer it (responder side)
+          if (sig.offer && !conn) {
             await handleOffer(peerId, sig.offer);
           }
 
-          // Add any ICE candidates we haven't consumed yet
+          // If we're the offerer and an answer arrived, set it as remote description
+          if (sig.answer && conn && !conn.remoteDescSet) {
+            await setRemoteAndFlushIce(peerId, new RTCSessionDescription(sig.answer));
+          }
+
+          // Buffer or apply ICE candidates
           if (sig.ice) {
             await consumeIceCandidates(peerId, sig.ice);
           }
@@ -190,8 +231,27 @@ const Net = (() => {
     }, 1500);
   }
 
-  // Track which ICE candidates we've already applied per peer
-  const seenIce = new Map(); // peerId -> Set of candidate keys
+  // Set remote description then flush any buffered ICE candidates
+  async function setRemoteAndFlushIce(peerId, desc) {
+    const conn = connections.get(peerId);
+    if (!conn || !conn.pc) return;
+    try {
+      await conn.pc.setRemoteDescription(desc);
+      conn.remoteDescSet = true;
+      // Flush buffered candidates now that remote desc is set
+      const buffered = iceBuffer.get(peerId) || [];
+      for (const candidate of buffered) {
+        try {
+          await conn.pc.addIceCandidate(new RTCIceCandidate(candidate));
+        } catch (e) {
+          console.warn('Buffered addIceCandidate failed:', e);
+        }
+      }
+      iceBuffer.set(peerId, []);
+    } catch (e) {
+      console.warn('setRemoteDescription failed:', e);
+    }
+  }
 
   async function consumeIceCandidates(peerId, iceMap) {
     if (!seenIce.has(peerId)) seenIce.set(peerId, new Set());
@@ -205,10 +265,18 @@ const Net = (() => {
       const entry = iceMap[candKey];
       const candidate = entry && entry.candidate ? entry.candidate : entry;
       if (candidate && candidate.candidate) {
-        try {
-          await conn.pc.addIceCandidate(new RTCIceCandidate(candidate));
-        } catch (e) {
-          console.warn('addIceCandidate failed:', e);
+        if (conn.remoteDescSet) {
+          // Remote description already set — add immediately
+          try {
+            await conn.pc.addIceCandidate(new RTCIceCandidate(candidate));
+          } catch (e) {
+            console.warn('addIceCandidate failed:', e);
+          }
+        } else {
+          // Buffer until remote description is set
+          const buf = iceBuffer.get(peerId) || [];
+          buf.push(candidate);
+          iceBuffer.set(peerId, buf);
         }
       }
     }
@@ -216,8 +284,10 @@ const Net = (() => {
 
   async function handleOffer(peerId, offer) {
     const pc = new RTCPeerConnection(ICE_CONFIG);
-    const conn = { pc, channel: null };
+    const conn = { pc, channel: null, remoteDescSet: false };
     connections.set(peerId, conn);
+    iceBuffer.set(peerId, []);
+    seenIce.set(peerId, new Set());
 
     pc.ondatachannel = (event) => setupDataChannel(event.channel, peerId);
 
@@ -239,10 +309,15 @@ const Net = (() => {
     };
 
     await pc.setRemoteDescription(new RTCSessionDescription(offer));
+    conn.remoteDescSet = true;
     const answer = await pc.createAnswer();
     await pc.setLocalDescription(answer);
+    
+    // Wait for ICE gathering to complete so all candidates are in the SDP
+    await waitForIceGatheringComplete(pc);
+    
     await dbPatch(sigPath(peerId), {
-      answer: { type: answer.type, sdp: answer.sdp },
+      answer: { type: pc.localDescription.type, sdp: pc.localDescription.sdp },
       from: localPeerId
     });
   }
@@ -290,6 +365,7 @@ const Net = (() => {
     if (conn && conn.pc) conn.pc.close();
     connections.delete(peerId);
     seenIce.delete(peerId);
+    iceBuffer.delete(peerId);
     // Remove peer from room registry + its signaling
     dbDelete(`rooms/${roomCode}/peers/${peerId}`);
     dbDelete(`rooms/${roomCode}/sig/${pairKey(localPeerId, peerId)}`);
@@ -361,6 +437,7 @@ const Net = (() => {
     connections.clear();
     remotePlayers.clear();
     seenIce.clear();
+    iceBuffer.clear();
     isConnected = false;
     // Remove ourselves from the room
     if (roomCode && localPeerId) {
