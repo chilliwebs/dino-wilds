@@ -408,6 +408,13 @@ joinOrCreateBtn.addEventListener('click', () => {
 });
 
 backFromRoomBtn.addEventListener('click', () => {
+  // Reset multiplayer state when going back
+  isMultiplayerMode = false;
+  isHost = false;
+  currentRoomCode = null;
+  roomStatus.classList.add('hidden');
+  roomCodeInput.value = '';
+  
   roomScreen.classList.remove('active');
   landing.classList.add('active');
   AudioSys.menuMusicOn();

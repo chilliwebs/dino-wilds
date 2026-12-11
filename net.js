@@ -151,6 +151,7 @@ const Net = (() => {
 
   // Broadcast state to all connected peers
   function broadcastState(x, y) {
+    console.log('Broadcasting state:', { x, y }, 'to', connections.size, 'peers');
     for (const peerId of connections.keys()) {
       sendToPeer(peerId, { type: 'state', x, y });
     }
@@ -166,7 +167,9 @@ const Net = (() => {
     // In a real implementation, you'd check with a signaling server
     isHost = roomPlayers.size === 1;
     
-    console.log('Initialized with peer ID:', localPeerId, 'Host:', isHost);
+    console.log('Initialized with peer ID:', localPeerId, 'Host:', isHost, 'Room:', code);
+    console.log('Room players:', Array.from(roomPlayers));
+    
     return { peerId: localPeerId, isHost };
   }
 
