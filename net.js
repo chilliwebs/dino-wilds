@@ -344,9 +344,12 @@ const Net = (() => {
         break;
       case 'state':
         if (remotePlayers.has(peerId)) {
-          remotePlayers.get(peerId).x = data.x;
-          remotePlayers.get(peerId).y = data.y;
-          remotePlayers.get(peerId).lastUpdate = Date.now();
+          const rp = remotePlayers.get(peerId);
+          rp.x = data.x;
+          rp.y = data.y;
+          if (data.faceX !== undefined) rp.faceX = data.faceX;
+          if (data.dinoId !== undefined) rp.dinoId = data.dinoId;
+          rp.lastUpdate = Date.now();
         }
         break;
       case 'leave':
@@ -376,6 +379,7 @@ const Net = (() => {
       id: localPeerId,
       x: window.gameDino ? window.gameDino.x : 0,
       y: window.gameDino ? window.gameDino.y : 0,
+      faceX: window.gameDino ? window.gameDino.faceX : 1,
       dinoId: window.selectedDinoId || 'soury',
       name: 'Player'
     };
@@ -388,9 +392,9 @@ const Net = (() => {
     }
   }
 
-  function broadcastState(x, y) {
+  function broadcastState(x, y, faceX, dinoId) {
     for (const peerId of connections.keys()) {
-      sendToPeer(peerId, { type: 'state', x, y });
+      sendToPeer(peerId, { type: 'state', x, y, faceX, dinoId });
     }
   }
 

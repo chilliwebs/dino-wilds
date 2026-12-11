@@ -157,9 +157,40 @@ const NPC_BIOMES = [
   { biome: 8, count: 30 },
 ];
 
-// Simple seeded noise-ish value function
+// ---- Seeded RNG for deterministic world generation ----
+let worldSeed = 0; // derived from room code in multiplayer, random otherwise
+let seededRngState = 0;
+
+function initSeededRng(seed) {
+  worldSeed = seed;
+  seededRngState = seed | 0;
+}
+
+// Mulberry32 — fast, high-quality 32-bit PRNG
+function seededRandom() {
+  seededRngState |= 0;
+  seededRngState = seededRngState + 0x6D2B79F5 | 0;
+  let t = Math.imul(seededRngState ^ seededRngState >>> 15, 1 | seededRngState);
+  t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+  return ((t ^ t >>> 14) >>> 0) / 4294967296;
+}
+
+// Convert a string (room code) to a numeric seed
+function stringToSeed(str) {
+  let hash = 0;
+  for (let i = 0; i < str.length; i++) {
+    const char = str.charCodeAt(i);
+    hash = ((hash << 5) - hash) + char;
+    hash = hash & hash; // Convert to 32-bit integer
+  }
+  return Math.abs(hash) || 12345; // ensure non-zero
+}
+
+// Simple seeded noise-ish value function (uses worldSeed offset so different rooms = different maps)
 function hash2(x, y) {
-  let h = Math.sin(x * 127.1 + y * 311.7) * 43758.5453;
+  const sx = x + worldSeed * 0.001;
+  const sy = y + worldSeed * 0.001;
+  let h = Math.sin(sx * 127.1 + sy * 311.7) * 43758.5453;
   return h - Math.floor(h);
 }
 
@@ -173,6 +204,13 @@ function smoothNoise(x, y, scale) {
 }
 
 function generateWorld() {
+  // Derive seed from room code in multiplayer, random otherwise
+  if (isMultiplayerMode && currentRoomCode) {
+    initSeededRng(stringToSeed(currentRoomCode));
+  } else {
+    initSeededRng(Math.floor(Math.random() * 2147483647));
+  }
+
   world = [];
   decorations = [];
   foods = [];
@@ -231,26 +269,26 @@ function generateWorld() {
     }
   }
 
-  // Food spawns across land biomes
-  for (let i = 0; i < 250; i++) spawnFood();
+  // Food spawns across land biomes (seeded for consistency)
+  for (let i = 0; i < 250; i++) spawnFoodSeeded();
 
-  // Spawn NPC dinos in their biomes
+  // Spawn NPC dinos in their biomes (seeded for consistency across peers)
   npcs = [];
   for (const { biome, count } of NPC_BIOMES) {
     let placed = 0, tries = 0;
     while (placed < count && tries < 8000) {
       tries++;
-      const x = Math.floor(Math.random() * WORLD_W);
-      const y = Math.floor(Math.random() * WORLD_H);
+      const x = Math.floor(seededRandom() * WORLD_W);
+      const y = Math.floor(seededRandom() * WORLD_H);
       if (world[y][x] === biome) {
         npcs.push({
           x: x * TILE + TILE / 2,
           y: y * TILE + TILE / 2,
           homeX: x * TILE, homeY: y * TILE,
-          dir: Math.random() * Math.PI * 2,
-          turnTimer: 1 + Math.random() * 3,
+          dir: seededRandom() * Math.PI * 2,
+          turnTimer: 1 + seededRandom() * 3,
           moving: false,
-          bob: Math.random() * Math.PI * 2,
+          bob: seededRandom() * Math.PI * 2,
           type: NPC_TYPES[biome],
         });
         placed++;
@@ -261,8 +299,8 @@ function generateWorld() {
 
 function randomLandTile() {
   for (let tries = 0; tries < 200; tries++) {
-    const x = Math.floor(Math.random() * WORLD_W);
-    const y = Math.floor(Math.random() * WORLD_H);
+    const x = Math.floor(seededRandom() * WORLD_W);
+    const y = Math.floor(seededRandom() * WORLD_H);
     const b = world[y][x];
     if (b !== 4 && b !== 5) return { x, y };
   }
@@ -277,6 +315,18 @@ const FOOD_TYPES = [
   { emoji: '⭐', points: 50, hunger: 12 },
 ];
 
+function spawnFoodSeeded() {
+  const t = randomLandTile();
+  const type = seededRandom() < 0.07 ? FOOD_TYPES[4] : FOOD_TYPES[Math.floor(seededRandom() * 4)];
+  foods.push({
+    x: t.x * TILE + seededRandom() * TILE,
+    y: t.y * TILE + seededRandom() * TILE,
+    ...type,
+    wobble: seededRandom() * Math.PI * 2,
+  });
+}
+
+// Keep original spawnFood for runtime respawning (uses Math.random, not seeded)
 function spawnFood() {
   const t = randomLandTile();
   const type = Math.random() < 0.07 ? FOOD_TYPES[4] : FOOD_TYPES[Math.floor(Math.random() * 4)];
@@ -297,6 +347,7 @@ const dino = {
   bob: 0,
   moving: false,
 };
+window.gameDino = dino; // expose for net.js getLocalPlayerState()
 
 let running = false;
 let lastTime = 0;
@@ -466,6 +517,7 @@ function buildSelectScreen() {
     card.addEventListener('click', () => {
       AudioSys.sfxSelect();
       selectedDino = d;
+      window.selectedDinoId = d.id;
       startGame();
     });
     dinoGrid.appendChild(card);
@@ -628,9 +680,9 @@ function update(dt) {
   dino.x = Math.max(8, Math.min(WORLD_W * TILE - 8, dino.x));
   dino.y = Math.max(8, Math.min(WORLD_H * TILE - 8, dino.y));
 
-  // Broadcast position to other players in multiplayer mode
+  // Broadcast position + facing + dino type to other players in multiplayer mode
   if (isMultiplayerMode && Net.isConnected()) {
-    Net.broadcastState(dino.x, dino.y);
+    Net.broadcastState(dino.x, dino.y, dino.faceX, selectedDino.id);
   }
 
   // Hunger & thirst drain (gentle, so exploration is the focus)
@@ -817,28 +869,29 @@ function draw() {
   // Player dino — T-Rex seen from behind
   drawDino(Math.floor(dino.x - camX), Math.floor(dino.y - camY));
 
-  // Remote players (multiplayer)
+  // Remote players (multiplayer) — use their actual dino type + facing
   if (isMultiplayerMode && Net.isConnected()) {
     const remotePlayers = Net.getRemotePlayers();
     for (const player of remotePlayers) {
-      // Draw remote player's dino
+      // Look up the dino definition by id, fall back to first playable
+      const dinoDef = PLAYABLE_DINOS.find(d => d.id === player.dinoId) || PLAYABLE_DINOS[0];
       const remoteDino = {
         x: player.x,
         y: player.y,
-        speed: 55,
+        speed: dinoDef.speed || 55,
         moving: false,
         bob: 0,
-        facing: 1,
-        shape: 'chubby', // Default shape for now
-        body: '#a9e8a4',
-        light: '#bdeeb8',
-        dark: '#8fd68a',
-        shade: '#6aa864',
-        belly: '#f5d97a',
-        bellyLine: '#e8c95f',
-        spike: '#86d486',
-        spikeTip: '#a8e6a3',
-        cheek: '#f9b8c4'
+        faceX: player.faceX || 1,
+        shape: dinoDef.shape,
+        body: dinoDef.body,
+        light: dinoDef.light,
+        dark: dinoDef.dark,
+        shade: dinoDef.shade,
+        belly: dinoDef.belly,
+        bellyLine: dinoDef.bellyLine,
+        spike: dinoDef.spike,
+        spikeTip: dinoDef.spikeTip,
+        cheek: dinoDef.cheek
       };
       drawDino(Math.floor(player.x - camX), Math.floor(player.y - camY), remoteDino);
     }
