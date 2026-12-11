@@ -275,11 +275,11 @@ h1 {
   border-color: var(--accent);
 }
 
-/* ---------- Menu back button (next to mute) ---------- */
+/* ---------- Menu back button (above mute) ---------- */
 .menu-btn {
   position: fixed;
-  bottom: calc(16px + env(safe-area-inset-bottom, 0px));
-  right: calc(84px + env(safe-area-inset-right, 0px));
+  bottom: calc(72px + env(safe-area-inset-bottom, 0px));
+  right: calc(16px + env(safe-area-inset-right, 0px));
   z-index: 50;
   background: var(--bg-panel);
   border: 2px solid #475569;
