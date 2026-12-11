@@ -20,6 +20,7 @@ const Net = (() => {
   let isConnected = false;
   let pollTimer = null;
   let signalTimer = null;
+  let healthCheckTimer = null;
 
   // peerId -> { pc, channel, remoteDescSet }
   const connections = new Map();
@@ -29,6 +30,8 @@ const Net = (() => {
   const iceBuffer = new Map();
   // peerId -> Set of already-applied candidate keys
   const seenIce = new Map();
+  // Track which peers we've successfully connected to (for host election)
+  const connectedPeers = new Set();
 
   let onDataCallback = null;
   let onPlayerJoinCallback = null;
@@ -89,6 +92,79 @@ const Net = (() => {
     }
   }
 
+  // ---- Room health check: detect empty rooms and re-elect host ----
+  async function checkRoomHealth() {
+    try {
+      const room = await dbGet(`rooms/${roomCode}`);
+      if (!room) {
+        // Room was deleted — we're orphaned, should disconnect
+        console.warn('Room no longer exists, disconnecting...');
+        disconnect();
+        return;
+      }
+
+      const peers = room.peers || {};
+      const peerIds = Object.keys(peers);
+      
+      // Remove peers that haven't updated in 30 seconds (stale/dead)
+      const now = Date.now();
+      const STALE_THRESHOLD = 30000; // 30s
+      let hasActivePeers = false;
+      
+      for (const peerId of peerIds) {
+        const peerData = peers[peerId];
+        if (!peerData || !peerData.ts) continue;
+        
+        const age = now - peerData.ts;
+        if (age < STALE_THRESHOLD) {
+          hasActivePeers = true;
+        } else {
+          // Peer is stale — clean up their signaling data
+          console.log(`Cleaning up stale peer: ${peerId} (age: ${age}ms)`);
+          await dbDelete(`rooms/${roomCode}/peers/${peerId}`);
+          // Clean up any signaling involving this peer
+          for (const otherPeerId of peerIds) {
+            if (otherPeerId === peerId) continue;
+            await dbDelete(`rooms/${roomCode}/sig/${pairKey(peerId, otherPeerId)}`);
+          }
+        }
+      }
+
+      // If no active peers remain (besides us), we might need to become host
+      if (!hasActivePeers && peerIds.length <= 1) {
+        // We're the only one left — ensure we're marked as host
+        if (!isHost) {
+          console.log('Becoming host (only active peer remaining)...');
+          isHost = true;
+          await dbPatch(`rooms/${roomCode}`, {
+            [`peers/${localPeerId}/host`]: true
+          });
+        }
+      } else if (hasActivePeers && !isHost) {
+        // Check if current host is still active
+        const hostPeerId = Object.keys(peers).find(id => peers[id].host === true);
+        if (hostPeerId) {
+          const hostData = peers[hostPeerId];
+          const hostAge = now - (hostData.ts || 0);
+          
+          // If host is stale and we're connected to someone, consider becoming host
+          if (hostAge > STALE_THRESHOLD && connectedPeers.size > 0) {
+            console.log('Current host is stale, considering re-election...');
+            // For now, just log — full re-election logic would be complex
+            // In practice, the next poll will handle connection attempts
+          }
+        }
+      }
+    } catch (e) {
+      console.warn('Health check failed:', e);
+    }
+  }
+
+  // Start periodic health checks (every 15 seconds)
+  function startHealthCheck() {
+    healthCheckTimer = setInterval(checkRoomHealth, 15000);
+  }
+
   // ---- Signaling paths ----
   // We store, per ordered pair, the SDP + ICE under a canonical key so both sides
   // agree on where to read/write. Key = sorted pair joined by "_".
@@ -115,6 +191,13 @@ const Net = (() => {
         const peers = room.peers || {};
         for (const peerId of Object.keys(peers)) {
           if (peerId === localPeerId) continue;
+          
+          // Skip peers that are stale (haven't updated in 30s)
+          const peerData = peers[peerId];
+          if (!peerData || !peerData.ts) continue;
+          const age = Date.now() - peerData.ts;
+          if (age > 30000) continue; // Skip stale peers
+
           // Only the OFFERER proactively creates a connection.
           // The responder waits for an offer via listenForSignals.
           if (amIOfferer(peerId) && !connections.has(peerId)) {
@@ -148,8 +231,10 @@ const Net = (() => {
     pc.onconnectionstatechange = () => {
       if (pc.connectionState === 'connected') {
         isConnected = true;
+        connectedPeers.add(peerId);
         console.log('Connected to peer:', peerId);
       } else if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed') {
+        connectedPeers.delete(peerId);
         handlePeerDisconnect(peerId);
       }
     };
@@ -302,8 +387,10 @@ const Net = (() => {
     pc.onconnectionstatechange = () => {
       if (pc.connectionState === 'connected') {
         isConnected = true;
+        connectedPeers.add(peerId);
         console.log('Connected to peer:', peerId);
       } else if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed') {
+        connectedPeers.delete(peerId);
         handlePeerDisconnect(peerId);
       }
     };
@@ -375,9 +462,31 @@ const Net = (() => {
     connections.delete(peerId);
     seenIce.delete(peerId);
     iceBuffer.delete(peerId);
-    // Remove peer from room registry + its signaling
+    connectedPeers.delete(peerId);
+    // Remove peer from room registry + ALL its signaling (not just ours)
     dbDelete(`rooms/${roomCode}/peers/${peerId}`);
-    dbDelete(`rooms/${roomCode}/sig/${pairKey(localPeerId, peerId)}`);
+    // Clean up all signaling involving this peer with any other peer
+    cleanupPeerSignaling(peerId);
+  }
+
+  // Clean up all signaling data for a disconnected peer
+  async function cleanupPeerSignaling(peerId) {
+    try {
+      const sigRoot = await dbGet(`rooms/${roomCode}/sig`);
+      if (!sigRoot) return;
+      
+      for (const key of Object.keys(sigRoot)) {
+        const parts = key.split('_');
+        if (parts.length !== 2) continue;
+        
+        // If this peer is involved in this signal pair, delete it
+        if (parts[0] === peerId || parts[1] === peerId) {
+          await dbDelete(`rooms/${roomCode}/sig/${key}`);
+        }
+      }
+    } catch (e) {
+      console.warn('Failed to cleanup peer signaling:', e);
+    }
   }
 
   function getLocalPlayerState() {
@@ -409,9 +518,30 @@ const Net = (() => {
     roomCode = code;
     localPeerId = generatePeerId();
 
-    // Check if room already exists to determine host status
+    // Check if room already exists and has active peers
     const existing = await dbGet(`rooms/${code}`);
-    isHost = !existing;
+    
+    if (!existing) {
+      // Brand new room — we're the host
+      isHost = true;
+    } else {
+      // Room exists — check if it has any active peers
+      const peers = existing.peers || {};
+      const now = Date.now();
+      const STALE_THRESHOLD = 30000;
+      
+      let hasActivePeers = false;
+      for (const peerId of Object.keys(peers)) {
+        const peerData = peers[peerId];
+        if (peerData && peerData.ts && (now - peerData.ts) < STALE_THRESHOLD) {
+          hasActivePeers = true;
+          break;
+        }
+      }
+      
+      // If no active peers, we become the host (rejoining an abandoned room)
+      isHost = !hasActivePeers;
+    }
 
     // Register ourselves in the room
     await dbPatch(`rooms/${code}`, {
@@ -419,10 +549,11 @@ const Net = (() => {
       [`peers/${localPeerId}`]: { ts: Date.now(), host: isHost }
     });
 
-    // Kick off cleanup + polling + signal listening
+    // Kick off cleanup + polling + signal listening + health checks
     cleanupStaleRooms();
     startPolling();
     listenForSignals();
+    startHealthCheck();
 
     console.log('Initialized:', { peerId: localPeerId, isHost, room: code });
     return { peerId: localPeerId, isHost };
@@ -439,6 +570,7 @@ const Net = (() => {
   function disconnect() {
     if (pollTimer) clearInterval(pollTimer);
     if (signalTimer) clearInterval(signalTimer);
+    if (healthCheckTimer) clearInterval(healthCheckTimer);
     for (const peerId of connections.keys()) {
       sendToPeer(peerId, { type: 'leave' });
       const conn = connections.get(peerId);
@@ -448,10 +580,12 @@ const Net = (() => {
     remotePlayers.clear();
     seenIce.clear();
     iceBuffer.clear();
+    connectedPeers.clear();
     isConnected = false;
-    // Remove ourselves from the room
+    // Remove ourselves from the room + clean up our signaling
     if (roomCode && localPeerId) {
       dbDelete(`rooms/${roomCode}/peers/${localPeerId}`);
+      cleanupPeerSignaling(localPeerId);
     }
   }
 
