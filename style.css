@@ -279,7 +279,7 @@ h1 {
 .menu-btn {
   position: fixed;
   bottom: calc(16px + env(safe-area-inset-bottom, 0px));
-  right: calc(72px + env(safe-area-inset-right, 0px));
+  right: calc(84px + env(safe-area-inset-right, 0px));
   z-index: 50;
   background: var(--bg-panel);
   border: 2px solid #475569;
