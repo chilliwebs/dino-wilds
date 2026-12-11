@@ -434,6 +434,23 @@ muteBtn.addEventListener('click', () => {
   muteBtn.textContent = isMuted ? '🔇' : '🔊';
 });
 
+// ---- Menu back button (next to mute) ----
+const menuBackBtn = document.getElementById('menuBackBtn');
+menuBackBtn.addEventListener('click', () => {
+  // If in game, go to select screen; if on select screen, go to landing
+  if (gameScreen.classList.contains('active')) {
+    running = false;
+    gameOverEl.classList.add('hidden');
+    gameScreen.classList.remove('active');
+    selectScreen.classList.add('active');
+    AudioSys.menuMusicOn();
+  } else if (selectScreen.classList.contains('active')) {
+    selectScreen.classList.remove('active');
+    landing.classList.add('active');
+    AudioSys.menuMusicOn();
+  }
+});
+
 function startGame() {
   landing.classList.remove('active');
   gameScreen.classList.add('active');
