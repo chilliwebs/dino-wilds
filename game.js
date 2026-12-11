@@ -389,19 +389,16 @@ joinOrCreateBtn.addEventListener('click', () => {
   
   currentRoomCode = code;
   
-  // Determine if we're hosting (first person with this code)
-  // For now, assume the first person to enter a code becomes host
-  isHost = true; // Simplified - in real implementation, check if room exists
+  // Initialize networking and check if we're host
+  const result = Net.init(code);
+  isHost = result.isHost;
+  isMultiplayerMode = true;
   
-  // Show status
+  // Show status based on host status
   roomStatusText.textContent = isHost ? 
     `🏠 Hosting room: ${code} — Share this code with friends!` : 
-    `🔗 Joining room: ${code}...`;
+    `🔗 Joined room: ${code}`;
   roomStatus.classList.remove('hidden');
-  
-  // Initialize networking
-  Net.init(code);
-  isMultiplayerMode = true;
   
   // After a short delay, go to dino selection
   setTimeout(() => {

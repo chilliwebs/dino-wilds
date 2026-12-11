@@ -19,6 +19,9 @@ const Net = (() => {
   let onPlayerJoinCallback = null;
   let onPlayerLeaveCallback = null;
   let isConnected = false;
+  let isHost = false;
+  let roomCode = null;
+  let roomPlayers = new Set(); // Track all players in the room
 
   // Generate a simple random peer ID
   function generatePeerId() {
@@ -154,12 +157,17 @@ const Net = (() => {
   }
 
   // Initialize networking (called when player joins a room)
-  function init(roomCode) {
+  function init(code) {
+    roomCode = code;
     localPeerId = generatePeerId();
-    console.log('Initialized with peer ID:', localPeerId);
-    // In a full implementation, you'd connect to a signaling server here
-    // to discover other players in the same room
-    return localPeerId;
+    roomPlayers.add(localPeerId);
+    
+    // For now, assume the first person to initialize becomes host
+    // In a real implementation, you'd check with a signaling server
+    isHost = roomPlayers.size === 1;
+    
+    console.log('Initialized with peer ID:', localPeerId, 'Host:', isHost);
+    return { peerId: localPeerId, isHost };
   }
 
   // Get all remote players for rendering
@@ -199,6 +207,9 @@ const Net = (() => {
     onPlayerJoin,
     onPlayerLeave,
     disconnect,
-    isConnected: () => isConnected
+    isConnected: () => isConnected,
+    isHost: () => isHost,
+    getRoomCode: () => roomCode,
+    getPlayerCount: () => roomPlayers.size
   };
 })();
