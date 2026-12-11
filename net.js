@@ -76,20 +76,11 @@ const Net = (() => {
   }
 
   // ---- Cleanup: remove rooms stale for > 1 hour ----
+  // DISABLED: This was downloading ALL rooms from DB, causing massive bandwidth usage
+  // Room expiration should be handled by Firebase RTDB rules instead
   async function cleanupStaleRooms() {
-    try {
-      const rooms = await dbGet('rooms');
-      if (!rooms) return;
-      const now = Date.now();
-      for (const code of Object.keys(rooms)) {
-        const updated = rooms[code] && rooms[code].updated;
-        if (!updated || now - updated > ROOM_TTL_MS) {
-          await dbDelete(`rooms/${code}`);
-        }
-      }
-    } catch (e) {
-      console.warn('Cleanup failed:', e);
-    }
+    // No-op — let Firebase rules handle room expiration
+    console.log('Room cleanup skipped (handled by DB rules)');
   }
 
   // ---- Room health check: detect empty rooms and re-elect host ----
