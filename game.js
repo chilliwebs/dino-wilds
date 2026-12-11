@@ -612,6 +612,13 @@ const menuBackBtn = document.getElementById('menuBackBtn');
 menuBackBtn.addEventListener('click', () => {
   // If in game, go to select screen; if on select screen, go to landing
   if (gameScreen.classList.contains('active')) {
+    // Disconnect from multiplayer so timers stop and Firebase traffic ceases
+    if (isMultiplayerMode) {
+      Net.disconnect();
+    }
+    isMultiplayerMode = false;
+    isHost = false;
+    currentRoomCode = null;
     running = false;
     gameOverEl.classList.add('hidden');
     gameScreen.classList.remove('active');
