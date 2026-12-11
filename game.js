@@ -514,12 +514,28 @@ backFromRoomBtn.addEventListener('click', () => {
 });
 
 backBtn.addEventListener('click', () => {
+  // Disconnect from multiplayer if we were in it
+  if (isMultiplayerMode) {
+    Net.disconnect();
+  }
+  isMultiplayerMode = false;
+  isHost = false;
+  currentRoomCode = null;
+  
   selectScreen.classList.remove('active');
   landing.classList.add('active');
   AudioSys.menuMusicOn(); // back to menu → menu tune resumes
 });
 restartBtn.addEventListener('click', startGame);
 menuBtn.addEventListener('click', () => {
+  // Disconnect from multiplayer if we were in it
+  if (isMultiplayerMode) {
+    Net.disconnect();
+  }
+  isMultiplayerMode = false;
+  isHost = false;
+  currentRoomCode = null;
+  
   gameOverEl.classList.add('hidden');
   gameScreen.classList.remove('active');
   selectScreen.classList.add('active');

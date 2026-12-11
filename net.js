@@ -174,6 +174,14 @@ const Net = (() => {
   // Once connected, all state sync happens over WebRTC data channels
   function startPolling() {
     pollTimer = setInterval(async () => {
+      // SAFETY CHECK: Don't poll if we've been disconnected
+      if (!roomCode || !localPeerId) {
+        console.warn('Poll timer fired but no active room — stopping');
+        clearInterval(pollTimer);
+        pollTimer = null;
+        return;
+      }
+      
       try {
         const room = await dbGet(`rooms/${roomCode}`);
         if (!room) return;
@@ -286,6 +294,14 @@ const Net = (() => {
   // This is the ONLY thing that should use RTDB after initial connection
   function listenForSignals() {
     signalTimer = setInterval(async () => {
+      // SAFETY CHECK: Don't listen if we've been disconnected
+      if (!roomCode || !localPeerId) {
+        console.warn('Signal timer fired but no active room — stopping');
+        clearInterval(signalTimer);
+        signalTimer = null;
+        return;
+      }
+      
       try {
         const sigRoot = await dbGet(`rooms/${roomCode}/sig`);
         if (!sigRoot) return;
@@ -550,6 +566,12 @@ const Net = (() => {
 
   // ---- Public init ----
   async function init(code) {
+    // CRITICAL: Always disconnect first to clear any lingering timers from previous sessions
+    if (pollTimer || signalTimer || healthCheckTimer) {
+      console.log('Init called while already connected — forcing disconnect first');
+      disconnect();
+    }
+    
     roomCode = code;
     localPeerId = generatePeerId();
 
@@ -584,8 +606,7 @@ const Net = (() => {
       [`peers/${localPeerId}`]: { ts: Date.now(), host: isHost }
     });
 
-    // Kick off cleanup + polling + signal listening + health checks
-    cleanupStaleRooms();
+    // Kick off polling + signal listening + health checks
     startPolling();
     listenForSignals();
     startHealthCheck();
