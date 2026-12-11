@@ -1,0 +1,399 @@
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+:root {
+  --bg-dark: #0f172a;
+  --bg-panel: #1e293b;
+  --accent: #4ade80;
+  --accent-hot: #f97316;
+  --text: #e2e8f0;
+  --muted: #94a3b8;
+}
+
+body {
+  font-family: 'Segoe UI', system-ui, sans-serif;
+  background: var(--bg-dark);
+  color: var(--text);
+  overflow: hidden;
+  height: 100vh;
+}
+
+.screen {
+  display: none;
+  width: 100vw;
+  height: 100vh;
+}
+
+.screen.active {
+  display: flex;
+  flex-direction: column;
+}
+
+/* ---------- Landing page ---------- */
+#landing {
+  align-items: center;
+  justify-content: center;
+  background:
+    radial-gradient(circle at 20% 30%, rgba(74, 222, 128, 0.12), transparent 40%),
+    radial-gradient(circle at 80% 70%, rgba(249, 115, 22, 0.12), transparent 40%),
+    var(--bg-dark);
+}
+
+.hero {
+  text-align: center;
+  animation: fadeUp 0.8s ease both;
+}
+
+@keyframes fadeUp {
+  from { opacity: 0; transform: translateY(24px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
+.hero-dino {
+  font-size: 96px;
+  animation: bounce 2s ease-in-out infinite;
+}
+
+@keyframes bounce {
+  0%, 100% { transform: translateY(0); }
+  50%      { transform: translateY(-14px); }
+}
+
+h1 {
+  font-size: 3.2rem;
+  letter-spacing: 2px;
+  margin: 8px 0;
+}
+
+.accent {
+  color: var(--accent);
+}
+
+.tagline {
+  color: var(--muted);
+  font-size: 1.1rem;
+  margin-bottom: 28px;
+}
+
+.play-btn {
+  font-size: 1.4rem;
+  font-weight: 700;
+  letter-spacing: 2px;
+  padding: 16px 56px;
+  border: none;
+  border-radius: 999px;
+  background: linear-gradient(135deg, var(--accent), #22c55e);
+  color: #052e16;
+  cursor: pointer;
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+  box-shadow: 0 8px 30px rgba(74, 222, 128, 0.35);
+}
+
+.play-btn:hover {
+  transform: scale(1.06);
+  box-shadow: 0 10px 40px rgba(74, 222, 128, 0.55);
+}
+
+.play-btn.small {
+  font-size: 1rem;
+  padding: 12px 36px;
+}
+
+.how-to {
+  margin-top: 36px;
+  background: var(--bg-panel);
+  border: 1px solid #334155;
+  border-radius: 16px;
+  padding: 20px 32px;
+  display: inline-block;
+  text-align: left;
+}
+
+.how-to h3 {
+  margin-bottom: 10px;
+  color: var(--accent);
+}
+
+.how-to li {
+  list-style: none;
+  margin: 6px 0;
+  color: var(--muted);
+}
+
+/* ---------- Game screen ---------- */
+#gameScreen {
+  position: relative;
+  background: #000;
+}
+
+#gameCanvas {
+  flex: 1;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.hud {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 14px 24px;
+  z-index: 5;
+  pointer-events: none;
+  background: linear-gradient(to bottom, rgba(0,0,0,0.55), transparent);
+}
+
+.hud-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.hud-label {
+  font-size: 0.7rem;
+  letter-spacing: 2px;
+  color: var(--muted);
+}
+
+#scoreVal, #timeVal {
+  font-size: 1.5rem;
+  font-weight: 700;
+}
+
+.bar-wrap {
+  flex: 1;
+  max-width: 240px;
+  margin: 0 20px;
+}
+
+.bar {
+  height: 16px;
+  background: #334155;
+  border-radius: 4px;
+  overflow: hidden;
+  border: 2px solid #475569;
+  image-rendering: pixelated;
+}
+
+.bar-fill {
+  height: 100%;
+  width: 100%;
+  transition: width 0.2s ease;
+}
+
+.bar-fill.hunger {
+  background: linear-gradient(90deg, var(--accent-hot), var(--accent));
+}
+
+.bar-fill.thirst {
+  background: linear-gradient(90deg, #0ea5e9, #38bdf8);
+}
+
+#gameCanvas {
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+/* ---------- Mobile touch controls ---------- */
+.touch-controls {
+  display: none;
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  pointer-events: none;
+}
+
+.touch-dpad {
+  position: absolute;
+  /* Keep clear of the bottom edge, including phone safe-area insets */
+  bottom: calc(96px + env(safe-area-inset-bottom, 0px));
+  left: calc(32px + env(safe-area-inset-left, 0px));
+  width: 150px;
+  height: 150px;
+  padding-bottom: 8px;
+  pointer-events: auto;
+}
+
+.touch-btn {
+  position: absolute;
+  width: 52px;
+  height: 52px;
+  border-radius: 14px;
+  border: 2px solid rgba(255, 255, 255, 0.35);
+  background: rgba(30, 41, 59, 0.65);
+  color: #e2e8f0;
+  font-size: 1.2rem;
+  cursor: pointer;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  backdrop-filter: blur(2px);
+  transition: background 0.1s ease, transform 0.1s ease;
+}
+
+.touch-btn:active,
+.touch-btn.pressed {
+  background: rgba(74, 222, 128, 0.55);
+  transform: scale(0.92);
+}
+
+.touch-btn.up    { top: 0;   left: 49px; }
+.touch-btn.down  { bottom: 0; left: 49px; }
+.touch-btn.left  { top: 49px; left: 0; }
+.touch-btn.right { top: 49px; right: 0; }
+
+/* Show touch controls on touch devices / small screens */
+@media (pointer: coarse), (max-width: 900px) {
+  .touch-controls {
+    display: block;
+  }
+}
+
+/* ---------- Mute button ---------- */
+.mute-btn {
+  position: fixed;
+  bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  right: calc(16px + env(safe-area-inset-right, 0px));
+  z-index: 50;
+  background: var(--bg-panel);
+  border: 2px solid #475569;
+  border-radius: 12px;
+  font-size: 1.3rem;
+  padding: 8px 12px;
+  cursor: pointer;
+  transition: transform 0.15s ease, border-color 0.15s ease;
+}
+
+.mute-btn:hover {
+  transform: scale(1.1);
+  border-color: var(--accent);
+}
+
+/* ---------- Dino selection screen ---------- */
+#selectScreen {
+  align-items: center;
+  justify-content: center;
+  background:
+    radial-gradient(circle at 30% 20%, rgba(74, 222, 128, 0.1), transparent 40%),
+    radial-gradient(circle at 70% 80%, rgba(56, 189, 248, 0.1), transparent 40%),
+    var(--bg-dark);
+}
+
+.select-wrap {
+  text-align: center;
+  animation: fadeUp 0.5s ease both;
+  max-width: 900px;
+  padding: 20px;
+}
+
+.select-wrap h2 {
+  font-size: 2.4rem;
+  margin-bottom: 4px;
+}
+
+.dino-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 16px;
+  margin: 24px 0;
+}
+
+.dino-card {
+  background: var(--bg-panel);
+  border: 2px solid #334155;
+  border-radius: 16px;
+  padding: 18px 12px;
+  cursor: pointer;
+  transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.dino-card:hover {
+  transform: translateY(-4px) scale(1.03);
+  border-color: var(--accent);
+  box-shadow: 0 8px 24px rgba(74, 222, 128, 0.25);
+}
+
+.dino-card.selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(74, 222, 128, 0.3);
+}
+
+.dino-card canvas {
+  image-rendering: pixelated;
+  width: 96px;
+  height: 96px;
+  margin-bottom: 8px;
+}
+
+.dino-card .dino-name {
+  font-weight: 700;
+  font-size: 1.05rem;
+  color: var(--text);
+}
+
+.dino-card .dino-desc {
+  font-size: 0.78rem;
+  color: var(--muted);
+  margin-top: 4px;
+}
+
+/* ---------- Game over overlay ---------- */
+.overlay {
+  position: absolute;
+  inset: 0;
+  background: rgba(2, 6, 23, 0.82);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 10;
+  backdrop-filter: blur(4px);
+}
+
+.overlay.hidden {
+  display: none;
+}
+
+.overlay-card {
+  background: var(--bg-panel);
+  border: 1px solid #334155;
+  border-radius: 20px;
+  padding: 40px 56px;
+  text-align: center;
+  animation: fadeUp 0.4s ease both;
+}
+
+.overlay-card h2 {
+  font-size: 2.2rem;
+  margin-bottom: 12px;
+}
+
+.overlay-card p {
+  color: var(--muted);
+  margin-bottom: 24px;
+  font-size: 1.1rem;
+}
+
+.ghost-btn {
+  display: block;
+  margin: 14px auto 0;
+  background: none;
+  border: 1px solid #475569;
+  color: var(--muted);
+  padding: 10px 28px;
+  border-radius: 999px;
+  cursor: pointer;
+  font-size: 0.9rem;
+  transition: all 0.15s ease;
+}
+
+.ghost-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}

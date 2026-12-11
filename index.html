@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Dino Wilds 🦖</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <!-- Landing page -->
+  <div id="landing" class="screen active">
+    <div class="hero">
+      <div class="hero-dino">🦖</div>
+      <h1>Dino <span class="accent">Wilds</span></h1>
+      <p class="tagline">An open world of pixelated biomes.<br/>Eat food. Drink water. Survive.</p>
+      <button id="playBtn" class="play-btn">▶ PLAY</button>
+      <div class="how-to">
+        <h3>How to play</h3>
+        <ul>
+          <li>🕹️ Move with <b>WASD</b> or <b>Arrow Keys</b></li>
+          <li>🍎 Eat food scattered across the world</li>
+          <li>💧 Stand at the edge of water to drink</li>
+          <li>🌲 Explore 8 biomes: grass, forest, desert, snow, swamp, mountains &amp; beaches</li>
+          <li>🦕 Meet 7 dinosaur species roaming their home biomes</li>
+          <li>💀 Hunger or thirst hits zero? Game over.</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+
+  <!-- Dino selection screen -->
+  <div id="selectScreen" class="screen">
+    <div class="select-wrap">
+      <h2>Choose Your Dino</h2>
+      <p class="tagline">Pick a buddy to survive the wilds with</p>
+      <div id="dinoGrid" class="dino-grid"></div>
+      <button id="backBtn" class="ghost-btn">← Back to Menu</button>
+    </div>
+  </div>
+
+  <!-- Game screen -->
+  <div id="gameScreen" class="screen">
+    <div class="hud">
+      <div class="hud-item">
+        <span class="hud-label">SCORE</span>
+        <span id="scoreVal">0</span>
+      </div>
+      <div class="hud-item bar-wrap">
+        <span class="hud-label">🍖 HUNGER</span>
+        <div class="bar"><div id="hungerFill" class="bar-fill hunger"></div></div>
+      </div>
+      <div class="hud-item bar-wrap">
+        <span class="hud-label">💧 THIRST</span>
+        <div class="bar"><div id="thirstFill" class="bar-fill thirst"></div></div>
+      </div>
+      <div class="hud-item">
+        <span class="hud-label">TIME</span>
+        <span id="timeVal">0s</span>
+      </div>
+    </div>
+    <canvas id="gameCanvas"></canvas>
+
+    <!-- Mobile touch controls -->
+    <div id="touchControls" class="touch-controls">
+      <div class="touch-dpad">
+        <button class="touch-btn up" data-dir="up">▲</button>
+        <button class="touch-btn left" data-dir="left">◀</button>
+        <button class="touch-btn right" data-dir="right">▶</button>
+        <button class="touch-btn down" data-dir="down">▼</button>
+      </div>
+    </div>
+
+    <!-- Game over overlay -->
+    <div id="gameOver" class="overlay hidden">
+      <div class="overlay-card">
+        <h2>💀 GAME OVER</h2>
+        <p id="finalStats"></p>
+        <button id="restartBtn" class="play-btn small">↻ PLAY AGAIN</button>
+        <button id="menuBtn" class="ghost-btn">Back to Menu</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Mute toggle -->
+  <button id="muteBtn" class="mute-btn" title="Toggle sound">🔊</button>
+
+  <script src="audio.js"></script>
+  <script src="game.js"></script>
+</body>
+</html>
