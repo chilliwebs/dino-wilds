@@ -603,6 +603,7 @@ const Net = (() => {
   function onPlayerLeave(cb) { onPlayerLeaveCallback = cb; }
 
   function disconnect() {
+    console.log('Net.disconnect() called — clearing all timers and connections');
     if (pollTimer) clearInterval(pollTimer);
     if (signalTimer) clearInterval(signalTimer);
     if (healthCheckTimer) clearInterval(healthCheckTimer);
@@ -630,6 +631,7 @@ const Net = (() => {
     // Reset state so we don't accidentally reconnect
     roomCode = null;
     localPeerId = null;
+    console.log('Net.disconnect() complete — all timers cleared');
   }
 
   return {
