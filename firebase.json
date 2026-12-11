@@ -19,6 +19,16 @@
     ]
   },
   "database": {
-    "rules": "database.rules.json"
+    "rules": "database.rules.json",
+    "emulator": {
+      "port": 9000,
+      "host": "127.0.0.1"
+    }
+  },
+  "emulators": {
+    "database": {
+      "port": 9000,
+      "host": "127.0.0.1"
+    }
   }
 }
