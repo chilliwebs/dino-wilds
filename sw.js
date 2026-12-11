@@ -1,5 +1,5 @@
 // Dino Wilds service worker - enables offline play
-const CACHE_NAME = 'dino-wilds-v3'; // bump this on every deploy to invalidate old caches
+const CACHE_NAME = 'dino-wilds-v4'; // bump this on every deploy to invalidate old caches
 const ASSETS = [
   './',
   './index.html',

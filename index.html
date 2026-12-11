@@ -112,9 +112,49 @@
   <button id="menuBackBtn" class="menu-btn" title="Back to menu">☰</button>
   <button id="muteBtn" class="mute-btn" title="Toggle sound">🔊</button>
 
-  <script src="audio.js?v=3"></script>
-  <script src="net.js?v=3"></script>
-  <script src="game.js?v=3"></script>
+  <!-- Firebase RTDB (modular ES modules) — provides the WebSocket transport +
+       realtime listeners + connectDatabaseEmulator() for local testing.
+       The gstatic modular bundles are ES modules (not UMD), so they must be
+       imported in a type="module" script. That module is DEFERRED and runs
+       AFTER the classic scripts below, so it stashes the Database instance on
+       window.__firebaseDb for net.js to read lazily. -->
+  <script type="module">
+    import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js';
+    import {
+      getDatabase, connectDatabaseEmulator,
+      ref, get, set, update, remove,
+      onValue, onChildAdded, onChildRemoved, off
+    } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js';
+    const PROD_DB_URL = 'https://dino-wilds-default-rtdb.firebaseio.com';
+    const _qDb = new URLSearchParams(location.search).get('db');
+    let _emuHost = null, _emuPort = 9000;
+    if (_qDb) {
+      try {
+        const _u = new URL(_qDb);
+        if (_u.hostname === 'localhost' || _u.hostname === '127.0.0.1') {
+          _emuHost = _u.hostname;
+          _emuPort = _u.port ? parseInt(_u.port, 10) : 9000;
+        }
+      } catch (e) { /* ignore malformed override */ }
+    }
+    const _app = initializeApp({ databaseURL: PROD_DB_URL });
+    const _db = getDatabase(_app);
+    if (_emuHost) {
+      connectDatabaseEmulator(_db, _emuHost, _emuPort);
+      console.log('Net: using RTDB emulator at', _emuHost + ':' + _emuPort);
+    }
+    // Expose the Database instance + the standalone modular functions that
+    // net.js needs. This build uses the function-style API (ref(db, path),
+    // get(ref), set(ref, val), onValue(ref, cb)) — NOT method-style (db.ref()).
+    window.__firebase = {
+      db: _db,
+      ref, get, set, update, remove,
+      onValue, onChildAdded, onChildRemoved, off
+    };
+  </script>
+  <script src="audio.js"></script>
+  <script src="net.js"></script>
+  <script src="game.js"></script>
   <script>
     // Register service worker for offline play
     if ('serviceWorker' in navigator) {

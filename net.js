@@ -5,14 +5,23 @@
 // are deleted (clean exit, or manual wipe).
 
 const Net = (() => {
-  // Allow overriding the DB endpoint for local testing (e.g. Firebase emulator on :9000).
-  // Set via ?db=http://localhost:9000 in the URL, or window.FIREBASE_DB_URL before load.
-  const _qDb = new URLSearchParams(location.search).get('db');
-  const DB_URL = (_qDb || (typeof window !== 'undefined' && window.FIREBASE_DB_URL) || 'https://dino-wilds-default-rtdb.firebaseio.com').replace(/\/+$/, '');
-  const POLL_MS = 4000;              // read the room INDEX every 4s (one tiny GET)
+  // ---- Firebase RTDB setup (done in index.html) ----
+  // The Firebase JS SDK is loaded in index.html via a type="module" script
+  // (the gstatic modular bundles are ES modules, not UMD — they expose no
+  // global). That module initializes the app against the PRODUCTION firebaseio
+  // URL and, when ?db=http://localhost:PORT is present, redirects all traffic
+  // to the RTDB emulator via connectDatabaseEmulator(). It stashes the
+  // Database instance on window.__firebaseDb for us to read lazily (see
+  // _getDb below).
+  //
+  // WHY the emulator needs special handling: the RTDB WebSocket transport
+  // requires a NAMESPACE (the `ns=` query param). A bare localhost URL yields
+  // an EMPTY namespace, which the emulator rejects with 403 "Invalid Firebase
+  // database name". Initializing against the production URL lets the SDK derive
+  // the real namespace from the hostname; connectDatabaseEmulator() then
+  // re-points the socket at localhost. That helper is modular-only (not in the
+  // compat build).
   const MAX_OFFER_ATTEMPTS = 5;      // give up on a peer after this many failed handshakes
-  const PAIR_TRICKLE_MS = 8000;      // keep fetching a pair file this long after the remote
-                                     // description is set, to catch late ICE candidates
 
   const ICE_CONFIG = {
     iceServers: [
@@ -31,6 +40,10 @@ const Net = (() => {
   // init() only registers presence; enterGame() starts pulling the index
   // (and handshaking). No Firebase traffic while on the room/select screens.
   let pollingActive = false;
+  // Heartbeat timer: re-stamps the room's `updated` field every 10 min while
+  // in-game so long sessions stay within the rules' 1h freshness window.
+  let heartbeatTimer = null;
+  const HEARTBEAT_MS = 10 * 60 * 1000;
 
   // peerId -> { pc, channel, remoteDescSet }
   const connections = new Map();
@@ -64,33 +77,36 @@ const Net = (() => {
     return localPeerId < peerId;
   }
 
-  // ---- RTDB helpers (REST) ----
-  async function dbGet(path) {
-    const res = await fetch(`${DB_URL}/${path}.json`);
-    return res.json();
+  // ---- Firebase RTDB (WebSocket transport) ----
+  // We use the Firebase JS SDK so the client holds ONE persistent socket and
+  // receives pushed changes (listeners) instead of polling over REST.
+  //
+  // The SDK is loaded in index.html via a type="module" script (the gstatic
+  // modular bundles are ES modules, not UMD — they expose no global). That
+  // module is deferred and runs AFTER this classic script, so it stashes the
+  // Database instance + the standalone functions on window.__firebase. We read
+  // it LAZILY here: by the time any Firebase call happens (user has joined a
+  // room) the module has long since run and window.__firebase is set.
+  //
+  // NOTE: this build uses the FUNCTION-style modular API — ref(db, path),
+  // get(ref), set(ref, val), update(ref, val), remove(ref), onValue(ref, cb) —
+  // NOT the method-style (db.ref(), ref.once()). The wrappers below keep the
+  // rest of the file reading the same as before.
+  function _fb() {
+    if (!window.__firebase) {
+      throw new Error('Firebase not ready (module script has not run yet)');
+    }
+    return window.__firebase;
   }
 
-  async function dbPut(path, data) {
-    const res = await fetch(`${DB_URL}/${path}.json`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(data)
-    });
-    return res.json();
+  // Thin wrappers so the rest of the file reads the same as before.
+  function dbRef(path) { return _fb().ref(_fb().db, path); }
+  function dbGet(path) {
+    return _fb().get(dbRef(path)).then((snap) => snap.val());
   }
-
-  async function dbPatch(path, data) {
-    const res = await fetch(`${DB_URL}/${path}.json`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(data)
-    });
-    return res.json();
-  }
-
-  async function dbDelete(path) {
-    await fetch(`${DB_URL}/${path}.json`, { method: 'DELETE' });
-  }
+  function dbPut(path, data) { return _fb().set(dbRef(path), data); }
+  function dbPatch(path, data) { return _fb().update(dbRef(path), data); }
+  function dbDelete(path) { return _fb().remove(dbRef(path)); }
 
   // ---- Signaling paths (index + per-pair handshake files) ----
   // The ROOM INDEX is tiny and is the only thing polled constantly:
@@ -113,141 +129,135 @@ const Net = (() => {
     return `rooms/${roomCode}/pairs/${offerer}-${responder}`;
   }
 
-  // ---- Index poll: discovery only (tiny read) ----
-  // Every POLL_MS we GET rooms/${roomCode}/peers. Each entry is a bare
-  // `true` flag (~1 byte each), so this stays tiny even with many players.
-  // We do NOT read the big SDP/ICE blobs here — those live in per-pair
-  // handshake files fetched on demand (see fetchPairFor).
-  // One poll cycle: read the tiny index, clean up vanished peers, and fetch
-  // pair files for any peer whose handshake/ICE is still in flight.
-  async function pollOnce() {
-    if (!roomCode || !localPeerId) return;
-    try {
-        // Read ONLY the tiny index (peers/ = true per peer). The big
-        // SDP/ICE blobs live in per-pair files and are fetched on demand.
-        const peers = await dbGet(`rooms/${roomCode}/peers`);
-        if (!peers) return;
+  // ---- Realtime listeners (WebSocket transport) ----
+  // Instead of polling, we attach persistent Firebase listeners. The RTDB
+  // client keeps ONE open socket and pushes changes to us, so steady-state
+  // traffic is ~zero (bytes only flow when something actually changes).
+  //   * The ROOM INDEX (rooms/<code>/peers) is watched with onChildAdded /
+  //     onChildRemoved → we learn about joins/leaves near-instantly.
+  //   * Each peer's PAIR file is watched with onValue → we react the moment
+  //     an offer/answer/ICE candidate is written.
+  // Listeners are DORMANT until enterGame(); leaveGame() detaches them (but
+  // keeps our presence registered so the room persists across the select screen).
 
-        const now = Date.now();
+  // peerId -> unsubscribe fn for that peer's pair-file onValue listener
+  const pairListeners = new Map();
+  let peersUnsub = null; // unsubscribe fn for the room index listener
 
-        // Clean up connections to peers that no longer exist in the room
-        for (const peerId of Array.from(connections.keys())) {
-          if (!peers[peerId]) {
-            console.log('Peer no longer in room, cleaning up:', peerId);
-            handlePeerDisconnect(peerId);
-          }
-        }
+  // Attach the room-index listener. onChildAdded fires for every EXISTING peer
+  // first (so we catch people already in the room), then for new ones.
+  function attachIndexListener() {
+    if (peersUnsub) return;
+    const fb = _fb();
+    const r = dbRef(`rooms/${roomCode}/peers`);
+    const unsubAdd = fb.onChildAdded(r, (snap) => onPeerAdded(snap.key));
+    const unsubRem = fb.onChildRemoved(r, (snap) => onPeerRemoved(snap.key));
+    peersUnsub = () => { unsubAdd(); unsubRem(); };
+  }
 
-        // Decide which peers need their PAIR file fetched right now.
-        // A peer is "active" while its handshake is in flight or ICE may
-        // still be trickling. Once stable we stop fetching (steady state).
-        for (const peerId of Object.keys(peers)) {
-          if (peerId === localPeerId) continue;
+  function detachIndexListener() {
+    if (peersUnsub) { peersUnsub(); peersUnsub = null; }
+  }
 
-          const conn = connections.get(peerId);
-          let needsPair = false;
-          if (!conn) {
-            // No connection yet: offerer kicks off the handshake (writes its
-            // offer to the pair file); responder watches the pair file for it.
-            needsPair = true;
-          } else if (!conn.remoteDescSet) {
-            // Remote description not set yet — still exchanging SDP.
-            needsPair = true;
-          } else if (conn.pairUntil && now < conn.pairUntil) {
-            // Recently connected — keep fetching briefly to catch late ICE.
-            needsPair = true;
-          }
-
-          if (needsPair) {
-            if (!activePeers.has(peerId)) activePeers.add(peerId);
-            await fetchPairFor(peerId);
-          } else if (activePeers.has(peerId)) {
-            activePeers.delete(peerId);
-          }
-        }
-      } catch (e) {
-        console.warn('Poll error:', e);
+  // A peer just appeared in the room index (or was already there on subscribe).
+  function onPeerAdded(peerId) {
+    if (peerId === localPeerId) return;
+    subscribePair(peerId);
+    if (amIOfferer(peerId)) {
+      // OFFERER kicks off the handshake now (writes its offer to the pair file).
+      const attempts = offerAttempts.get(peerId) || 0;
+      if (attempts < MAX_OFFER_ATTEMPTS) {
+        offerAttempts.set(peerId, attempts + 1);
+        ensureConnection(peerId);
       }
-  }
-
-  // Start the poll timer (no-op if already running). Does NOT poll immediately
-  // — enterGame() triggers the first poll so we connect as soon as possible.
-  function startPolling() {
-    if (pollTimer) return;
-    pollTimer = setInterval(() => {
-      if (pollingActive) pollOnce();
-    }, POLL_MS);
-  }
-
-  // Begin pulling the index + handshaking. Called when the player enters the
-  // game map (after dino selection). Safe to call repeatedly.
-  function enterGame() {
-    if (!roomCode || !localPeerId) return;
-    if (!pollingActive) {
-      pollingActive = true;
-      console.log('Net.enterGame() — starting index poll');
     }
-    startPolling();
-    pollOnce(); // don't wait up to 4s for the first tick
+    // RESPONDER just waits — its pair-file onValue fires when the offer lands.
   }
 
-  // Stop pulling the index + handshaking. Called when leaving the game map
-  // (back to select/menu). Presence stays registered so the room is kept.
-  function leaveGame() {
-    if (pollingActive) {
-      pollingActive = false;
-      console.log('Net.leaveGame() — pausing index poll');
-    }
+  // A peer left the room index (clean exit or crash).
+  function onPeerRemoved(peerId) {
+    if (peerId === localPeerId) return;
+    handlePeerDisconnect(peerId);
   }
 
-  // ---- On-demand pair fetch: pull the shared handshake file for one peer ----
-  // Called for every "active" peer each poll. Reads ONLY the pair file shared
-  // with that peer (not the whole room), then runs the handshake / ICE logic.
-  async function fetchPairFor(peerId) {
+  // Subscribe to one peer's shared pair file. onValue fires immediately with
+  // the current value, then on every subsequent change.
+  function subscribePair(peerId) {
+    if (pairListeners.has(peerId)) return;
+    const fb = _fb();
+    const r = dbRef(pairPath(localPeerId, peerId));
+    const unsub = fb.onValue(r, (snap) => processPairUpdate(peerId, snap.val()));
+    pairListeners.set(peerId, unsub);
+  }
+
+  function unsubscribePair(peerId) {
+    const unsub = pairListeners.get(peerId);
+    if (unsub) { unsub(); pairListeners.delete(peerId); }
+  }
+
+  // React to a change in a peer's pair file (offer / answer / ICE).
+  async function processPairUpdate(peerId, pair) {
     const conn = connections.get(peerId);
-
-    // --- No connection yet: start the handshake ---
     if (!conn) {
-      if (amIOfferer(peerId)) {
-        // OFFERER: kick off the handshake NOW (writes my offer to the pair
-        // file). Do NOT wait for the peer's side — it may be empty until they
-        // respond, and waiting would deadlock the whole exchange.
-        const attempts = offerAttempts.get(peerId) || 0;
-        if (attempts < MAX_OFFER_ATTEMPTS) {
-          offerAttempts.set(peerId, attempts + 1);
-          await ensureConnection(peerId);
-        }
-      } else {
-        // RESPONDER: read the pair file to find the offerer's offer.
-        const pair = await dbGet(pairPath(localPeerId, peerId));
-        const offer = pair && pair.offer;
-        if (offer && offer.sdp) {
-          await handleOffer(peerId, offer);
-        }
+      // No connection yet. Only the RESPONDER acts here — it waits for the
+      // offerer's offer, then answers. (The offerer already created its
+      // connection in onPeerAdded.)
+      if (!amIOfferer(peerId) && pair && pair.offer && pair.offer.sdp) {
+        await handleOffer(peerId, pair.offer);
       }
-      return; // connection created this tick; next poll picks up the rest
+      return;
     }
-
-    // --- Connection exists: read the pair file for answer + ICE ---
-    const pair = await dbGet(pairPath(localPeerId, peerId));
-    if (!pair) return;
-
-    // Answer (if I'm the offerer waiting on the responder)
-    if (!conn.remoteDescSet) {
-      const answer = pair.answer;
-      if (answer && answer.sdp) {
-        await setRemoteAndFlushIce(peerId, new RTCSessionDescription(answer));
-        // Give late ICE candidates a short window to arrive after connecting.
-        conn.pairUntil = Date.now() + PAIR_TRICKLE_MS;
-      }
+    // Waiting on the responder's answer.
+    if (!conn.remoteDescSet && pair && pair.answer && pair.answer.sdp) {
+      await setRemoteAndFlushIce(peerId, new RTCSessionDescription(pair.answer));
     }
-
-    // ICE trickle: consume candidates from the pair file written by them
-    const theirIce = (pair.ice || {})[peerId];
+    // Consume any new ICE candidates they've written.
+    const theirIce = pair && pair.ice ? pair.ice[peerId] : null;
     if (theirIce) {
       await consumeIceCandidates(peerId, theirIce);
     }
   }
+
+  // Begin listening + handshaking. Called when the player enters the game map
+  // (after dino selection). Safe to call repeatedly.
+  // Re-stamp the room's `updated` field so it stays within the rules' 1h
+  // freshness window during long sessions.
+  function beatHeartbeat() {
+    if (!roomCode) return;
+    dbPatch(`rooms/${roomCode}`, { updated: Date.now() }).catch(() => {});
+  }
+  function startHeartbeat() {
+    if (heartbeatTimer) return;
+    heartbeatTimer = setInterval(beatHeartbeat, HEARTBEAT_MS);
+  }
+  function stopHeartbeat() {
+    if (heartbeatTimer) { clearInterval(heartbeatTimer); heartbeatTimer = null; }
+  }
+
+  function enterGame() {
+    if (!roomCode || !localPeerId) return;
+    if (!pollingActive) {
+      pollingActive = true;
+      console.log('Net.enterGame() — attaching realtime listeners');
+      startHeartbeat();
+    }
+    attachIndexListener();
+  }
+
+  // Stop listening + handshaking. Called when leaving the game map (back to
+  // select/menu). Presence stays registered so the room is kept.
+  function leaveGame() {
+    if (pollingActive) {
+      pollingActive = false;
+      console.log('Net.leaveGame() — detaching realtime listeners');
+      stopHeartbeat();
+    }
+    detachIndexListener();
+    for (const peerId of Array.from(pairListeners.keys())) unsubscribePair(peerId);
+  }
+
+  // (Pair-file reads are now driven by the onValue listener in
+  //  processPairUpdate — no on-demand polling fetch remains.)
 
   // ---- Create a peer connection (offerer side) ----
   // Writes the offer into the shared PAIR file at offer.
@@ -503,6 +513,7 @@ const Net = (() => {
     offerAttempts.delete(peerId);
     connectedPeers.delete(peerId);
     activePeers.delete(peerId);
+    unsubscribePair(peerId);
     // Delete their index entry + the pair file shared with them (we clean up
     // on their behalf; a crashed peer can't do it itself)
     if (roomCode && localPeerId) {
@@ -537,8 +548,8 @@ const Net = (() => {
 
   // ---- Public init ----
   async function init(code) {
-    // CRITICAL: Always disconnect first to clear any lingering timers from previous sessions
-    if (pollTimer) {
+    // CRITICAL: Always disconnect first to clear any lingering listeners from previous sessions
+    if (localPeerId) {
       console.log('Init called while already connected — forcing disconnect first');
       disconnect();
     }
@@ -560,9 +571,15 @@ const Net = (() => {
       isHost = !hasOtherPeers;
     }
 
-    // Register ourselves in the room index (bare presence flag).
-    // Use PUT — the RTDB REST API rejects a PATCH with a non-object (scalar) body.
-    await dbPut(`rooms/${code}/peers/${localPeerId}`, true);
+    // Register ourselves in the room index (bare presence flag) AND stamp the
+    // room's `updated` field. The RTDB rules require every room node to carry a
+    // fresh `updated` timestamp (< 1h old) or the write is denied — this single
+    // scalar leaf satisfies that gate and doubles as an "abandoned room" marker
+    // (a room idle >1h can no longer be written to).
+    await dbPatch(`rooms/${code}`, {
+      updated: Date.now(),
+      [`peers/${localPeerId}`]: true
+    });
 
     // Stay DORMANT here — no index pulls or handshakes until the player
     // actually enters the game map (see enterGame()).
@@ -581,9 +598,10 @@ const Net = (() => {
   function onPlayerLeave(cb) { onPlayerLeaveCallback = cb; }
 
   function disconnect() {
-    console.log('Net.disconnect() called — clearing all timers and connections');
-    if (pollTimer) clearInterval(pollTimer);
-    pollTimer = null;
+    console.log('Net.disconnect() called — clearing all listeners and connections');
+    stopHeartbeat();
+    detachIndexListener();
+    for (const peerId of Array.from(pairListeners.keys())) unsubscribePair(peerId);
 
     // Capture peer ids BEFORE clearing, so we can delete the shared pair files
     const peerIds = Array.from(connections.keys());
