@@ -1,5 +1,5 @@
 // ============ Dino Wilds — WebRTC P2P networking via Firebase RTDB signaling ============
-// Uses Firebase Realtime Database for signaling (room discovery + WebRTC offer/answer exchange).
+// Uses Firebase Realtime Database for signaling (room discovery + WebRTC offer/answer/ICE exchange).
 // Rooms auto-expire after 1 hour of inactivity (enforced by DB rules + client cleanup).
 
 const Net = (() => {
@@ -18,9 +18,10 @@ const Net = (() => {
   let roomCode = null;
   let isHost = false;
   let isConnected = false;
-  let dbListener = null;
+  let pollTimer = null;
+  let signalTimer = null;
 
-  // peerId -> { pc, channel }
+  // peerId -> { pc, channel, polite }
   const connections = new Map();
   // peerId -> { x, y, dinoId, name, lastUpdate }
   const remotePlayers = new Map();
@@ -31,6 +32,12 @@ const Net = (() => {
 
   function generatePeerId() {
     return Math.random().toString(36).substring(2, 10);
+  }
+
+  // Deterministic "polite" flag: the peer with the lexicographically smaller id is
+  // the OFFERER (impolite). This prevents glare / simultaneous-offer collisions.
+  function amIOfferer(peerId) {
+    return localPeerId < peerId;
   }
 
   // ---- RTDB helpers (REST) ----
@@ -78,21 +85,34 @@ const Net = (() => {
     }
   }
 
-  // ---- Signaling: poll the room for new peers/signals ----
+  // ---- Signaling paths ----
+  // We store, per ordered pair, the SDP + ICE under a canonical key so both sides
+  // agree on where to read/write. Key = sorted pair joined by "_".
+  function pairKey(a, b) {
+    return a < b ? `${a}_${b}` : `${b}_${a}`;
+  }
+  function sigPath(peerId) {
+    return `rooms/${roomCode}/sig/${pairKey(localPeerId, peerId)}`;
+  }
+
+  // ---- Poll room for new peers ----
   function startPolling() {
-    dbListener = setInterval(async () => {
+    pollTimer = setInterval(async () => {
       try {
         const room = await dbGet(`rooms/${roomCode}`);
         if (!room) return;
 
         // Keep our presence fresh so the room doesn't expire while we play
-        dbPatch(`rooms/${roomCode}`, { updated: Date.now(), [`peers/${localPeerId}`]: { ts: Date.now() } });
+        dbPatch(`rooms/${roomCode}`, {
+          updated: Date.now(),
+          [`peers/${localPeerId}`]: { ts: Date.now() }
+        });
 
         const peers = room.peers || {};
         for (const peerId of Object.keys(peers)) {
           if (peerId === localPeerId) continue;
           if (!connections.has(peerId)) {
-            await connectToPeer(peerId);
+            await ensureConnection(peerId);
           }
         }
       } catch (e) {
@@ -101,17 +121,18 @@ const Net = (() => {
     }, 2000);
   }
 
-  // ---- WebRTC connection to a specific peer ----
-  async function connectToPeer(peerId) {
-    const pc = new RTCPeerConnection(ICE_CONFIG);
-    const channel = pc.createDataChannel('game');
-    setupDataChannel(channel, peerId);
+  // ---- Create a peer connection (offerer side creates the offer) ----
+  async function ensureConnection(peerId) {
+    if (connections.has(peerId)) return;
 
-    pc.onicecandidate = async (event) => {
+    const pc = new RTCPeerConnection(ICE_CONFIG);
+    const conn = { pc, channel: null };
+    connections.set(peerId, conn);
+
+    pc.onicecandidate = (event) => {
       if (event.candidate) {
-        // Exchange ICE candidates via RTDB
-        await dbPatch(`rooms/${roomCode}/signals/${peerId}/candidates`, {
-          [Date.now().toString()]: event.candidate.toJSON()
+        dbPatch(`${sigPath(peerId)}/ice/${localPeerId}`, {
+          candidate: event.candidate.toJSON()
         });
       }
     };
@@ -125,44 +146,85 @@ const Net = (() => {
       }
     };
 
-    connections.set(peerId, { pc, channel });
-
-    // Host creates the offer, guest waits for it
-    if (isHost) {
+    // Offerer creates the data channel + offer
+    if (amIOfferer(peerId)) {
+      const channel = pc.createDataChannel('game');
+      setupDataChannel(channel, peerId);
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
-      await dbPatch(`rooms/${roomCode}/signals/${peerId}`, {
+      await dbPatch(sigPath(peerId), {
         offer: { type: offer.type, sdp: offer.sdp },
         from: localPeerId
       });
     }
   }
 
-  // Listen for incoming offers (guest side)
+  // ---- Listen for incoming offers + ICE candidates ----
   function listenForSignals() {
-    setInterval(async () => {
+    signalTimer = setInterval(async () => {
       try {
-        const signals = await dbGet(`rooms/${roomCode}/signals`);
-        if (!signals) return;
-        for (const peerId of Object.keys(signals)) {
-          if (peerId === localPeerId) continue;
-          const sig = signals[peerId];
-          if (sig && sig.offer && !connections.has(peerId)) {
+        const sigRoot = await dbGet(`rooms/${roomCode}/sig`);
+        if (!sigRoot) return;
+
+        for (const key of Object.keys(sigRoot)) {
+          // Parse the pair key to find the remote peer id
+          const parts = key.split('_');
+          if (parts.length !== 2) continue;
+          const peerId = parts[0] === localPeerId ? parts[1] : (parts[1] === localPeerId ? parts[0] : null);
+          if (!peerId || peerId === localPeerId) continue;
+
+          const sig = sigRoot[key];
+          if (!sig) continue;
+
+          // If there's an offer and we don't have a connection yet, answer it
+          if (sig.offer && !connections.has(peerId)) {
             await handleOffer(peerId, sig.offer);
+          }
+
+          // Add any ICE candidates we haven't consumed yet
+          if (sig.ice) {
+            await consumeIceCandidates(peerId, sig.ice);
           }
         }
       } catch (e) { /* ignore */ }
     }, 1500);
   }
 
+  // Track which ICE candidates we've already applied per peer
+  const seenIce = new Map(); // peerId -> Set of candidate keys
+
+  async function consumeIceCandidates(peerId, iceMap) {
+    if (!seenIce.has(peerId)) seenIce.set(peerId, new Set());
+    const seen = seenIce.get(peerId);
+    const conn = connections.get(peerId);
+    if (!conn || !conn.pc) return;
+
+    for (const candKey of Object.keys(iceMap)) {
+      if (seen.has(candKey)) continue;
+      seen.add(candKey);
+      const entry = iceMap[candKey];
+      const candidate = entry && entry.candidate ? entry.candidate : entry;
+      if (candidate && candidate.candidate) {
+        try {
+          await conn.pc.addIceCandidate(new RTCIceCandidate(candidate));
+        } catch (e) {
+          console.warn('addIceCandidate failed:', e);
+        }
+      }
+    }
+  }
+
   async function handleOffer(peerId, offer) {
     const pc = new RTCPeerConnection(ICE_CONFIG);
+    const conn = { pc, channel: null };
+    connections.set(peerId, conn);
+
     pc.ondatachannel = (event) => setupDataChannel(event.channel, peerId);
 
-    pc.onicecandidate = async (event) => {
+    pc.onicecandidate = (event) => {
       if (event.candidate) {
-        await dbPatch(`rooms/${roomCode}/signals/${localPeerId}/candidates`, {
-          [Date.now().toString()]: event.candidate.toJSON()
+        dbPatch(`${sigPath(peerId)}/ice/${localPeerId}`, {
+          candidate: event.candidate.toJSON()
         });
       }
     };
@@ -176,11 +238,10 @@ const Net = (() => {
       }
     };
 
-    connections.set(peerId, { pc, channel: null });
     await pc.setRemoteDescription(new RTCSessionDescription(offer));
     const answer = await pc.createAnswer();
     await pc.setLocalDescription(answer);
-    await dbPatch(`rooms/${roomCode}/signals/${peerId}`, {
+    await dbPatch(sigPath(peerId), {
       answer: { type: answer.type, sdp: answer.sdp },
       from: localPeerId
     });
@@ -228,9 +289,10 @@ const Net = (() => {
     const conn = connections.get(peerId);
     if (conn && conn.pc) conn.pc.close();
     connections.delete(peerId);
-    // Remove peer from room registry
+    seenIce.delete(peerId);
+    // Remove peer from room registry + its signaling
     dbDelete(`rooms/${roomCode}/peers/${peerId}`);
-    dbDelete(`rooms/${roomCode}/signals/${peerId}`);
+    dbDelete(`rooms/${roomCode}/sig/${pairKey(localPeerId, peerId)}`);
   }
 
   function getLocalPlayerState() {
@@ -271,7 +333,7 @@ const Net = (() => {
       [`peers/${localPeerId}`]: { ts: Date.now(), host: isHost }
     });
 
-    // Kick off cleanup + polling
+    // Kick off cleanup + polling + signal listening
     cleanupStaleRooms();
     startPolling();
     listenForSignals();
@@ -289,7 +351,8 @@ const Net = (() => {
   function onPlayerLeave(cb) { onPlayerLeaveCallback = cb; }
 
   function disconnect() {
-    if (dbListener) clearInterval(dbListener);
+    if (pollTimer) clearInterval(pollTimer);
+    if (signalTimer) clearInterval(signalTimer);
     for (const peerId of connections.keys()) {
       sendToPeer(peerId, { type: 'leave' });
       const conn = connections.get(peerId);
@@ -297,6 +360,7 @@ const Net = (() => {
     }
     connections.clear();
     remotePlayers.clear();
+    seenIce.clear();
     isConnected = false;
     // Remove ourselves from the room
     if (roomCode && localPeerId) {
