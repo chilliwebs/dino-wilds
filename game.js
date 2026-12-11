@@ -444,6 +444,7 @@ const backFromRoomBtn = document.getElementById('backFromRoomBtn');
 let currentRoomCode = null;
 let isMultiplayerMode = false;
 let isHost = false;
+let lastRoomCode = null; // remembered so re-opening the room screen prefills it
 
 playBtn.addEventListener('click', () => {
   ensureMenuMusic();
@@ -458,20 +459,27 @@ playBtn.addEventListener('click', () => {
 
 multiplayerBtn.addEventListener('click', () => {
   ensureMenuMusic();
+  // Prefill with the last room we were in so re-entering is one click
+  if (lastRoomCode) {
+    roomCodeInput.value = lastRoomCode;
+  }
+  roomStatus.classList.add('hidden'); // clear any stale status from a previous session
   landing.classList.remove('active');
   roomScreen.classList.add('active');
 });
 
 joinOrCreateBtn.addEventListener('click', async () => {
-  let code = roomCodeInput.value.trim().toUpperCase();
+  // Lowercase: Firebase RTDB path tokens reject uppercase letters (would 400).
+  let code = roomCodeInput.value.trim().toLowerCase();
   
   // If empty, generate a random code
   if (!code || code.length < 4) {
-    code = Math.random().toString(36).substring(2, 10).toUpperCase();
+    code = Math.random().toString(36).substring(2, 10);
     roomCodeInput.value = code;
   }
   
   currentRoomCode = code;
+  lastRoomCode = code; // remember for next time we open the room screen
   roomStatusText.textContent = `🔗 Connecting to room: ${code}...`;
   roomStatus.classList.remove('hidden');
   
@@ -528,14 +536,13 @@ backBtn.addEventListener('click', () => {
 });
 restartBtn.addEventListener('click', startGame);
 menuBtn.addEventListener('click', () => {
-  // Disconnect from multiplayer if we were in it
+  // Leaving the map → pause index pulls. Keep the room registered (do NOT
+  // clear isMultiplayerMode/currentRoomCode) so re-entering the map from the
+  // select screen resumes the network via Net.enterGame().
   if (isMultiplayerMode) {
-    Net.disconnect();
+    Net.leaveGame();
   }
-  isMultiplayerMode = false;
-  isHost = false;
-  currentRoomCode = null;
-  
+
   gameOverEl.classList.add('hidden');
   gameScreen.classList.remove('active');
   selectScreen.classList.add('active');
@@ -612,19 +619,25 @@ const menuBackBtn = document.getElementById('menuBackBtn');
 menuBackBtn.addEventListener('click', () => {
   // If in game, go to select screen; if on select screen, go to landing
   if (gameScreen.classList.contains('active')) {
-    // Disconnect from multiplayer so timers stop and Firebase traffic ceases
+    // Leaving the map → pause index pulls. Keep the room registered (do NOT
+    // clear isMultiplayerMode/currentRoomCode) so re-entering the map from the
+    // select screen resumes the network via Net.enterGame().
     if (isMultiplayerMode) {
-      Net.disconnect();
+      Net.leaveGame();
     }
-    isMultiplayerMode = false;
-    isHost = false;
-    currentRoomCode = null;
     running = false;
     gameOverEl.classList.add('hidden');
     gameScreen.classList.remove('active');
     selectScreen.classList.add('active');
     AudioSys.menuMusicOn();
   } else if (selectScreen.classList.contains('active')) {
+    // Leaving the select screen → stop multiplayer so the poll timer ceases
+    if (isMultiplayerMode) {
+      Net.disconnect();
+    }
+    isMultiplayerMode = false;
+    isHost = false;
+    currentRoomCode = null;
     selectScreen.classList.remove('active');
     landing.classList.add('active');
     AudioSys.menuMusicOn();
@@ -657,6 +670,11 @@ function startGame() {
   selectScreen.classList.remove('active');
   menuMusicStarted = true; // game music takes over from menu music
   AudioSys.musicOn(); // start the cute background tune
+  // Only now do we start pulling the index / handshaking — the player has
+  // picked their dino and entered the map. Dormant on the room/select screens.
+  if (isMultiplayerMode) {
+    Net.enterGame();
+  }
   running = true;
   lastTime = performance.now();
   requestAnimationFrame(loop);
@@ -1668,6 +1686,10 @@ function drawNpc(n, sx, sy) {
 
 function endGame() {
   running = false;
+  // Game over → pause index pulls (room stays registered for re-entry)
+  if (isMultiplayerMode) {
+    Net.leaveGame();
+  }
   AudioSys.musicOff();
   AudioSys.sfxGameOver();
   const cause = hunger <= 0 ? 'starved 🍖' : 'got too thirsty 💧';

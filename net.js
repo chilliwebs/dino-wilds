@@ -1,16 +1,18 @@
 // ============ Dino Wilds — WebRTC P2P networking via Firebase RTDB signaling ============
 // Uses Firebase Realtime Database for signaling (room discovery + WebRTC offer/answer/ICE exchange).
-// Rooms auto-expire after 1 hour of inactivity (enforced by DB rules + client cleanup).
+// No liveness tracking: peers that crash leave ghost entries behind, but handshakes with
+// them simply fail (bounded by MAX_OFFER_ATTEMPTS) and are ignored until their files
+// are deleted (clean exit, or manual wipe).
 
 const Net = (() => {
   // Allow overriding the DB endpoint for local testing (e.g. Firebase emulator on :9000).
   // Set via ?db=http://localhost:9000 in the URL, or window.FIREBASE_DB_URL before load.
   const _qDb = new URLSearchParams(location.search).get('db');
   const DB_URL = (_qDb || (typeof window !== 'undefined' && window.FIREBASE_DB_URL) || 'https://dino-wilds-default-rtdb.firebaseio.com').replace(/\/+$/, '');
-  const ROOM_TTL_MS = 60 * 60 * 1000; // 1 hour — peers older than this are pruned
-  const HEARTBEAT_MS = 30000;        // refresh our own liveness timestamp every 30s
-  const POLL_MS = 2000;              // read the room's peer list every 2s (one small GET)
+  const POLL_MS = 4000;              // read the room INDEX every 4s (one tiny GET)
   const MAX_OFFER_ATTEMPTS = 5;      // give up on a peer after this many failed handshakes
+  const PAIR_TRICKLE_MS = 8000;      // keep fetching a pair file this long after the remote
+                                     // description is set, to catch late ICE candidates
 
   const ICE_CONFIG = {
     iceServers: [
@@ -25,7 +27,10 @@ const Net = (() => {
   let isHost = false;
   let isConnected = false;
   let pollTimer = null;
-  let heartbeatTimer = null;
+  // Polling is DORMANT until the player actually enters the game map.
+  // init() only registers presence; enterGame() starts pulling the index
+  // (and handshaking). No Firebase traffic while on the room/select screens.
+  let pollingActive = false;
 
   // peerId -> { pc, channel, remoteDescSet }
   const connections = new Map();
@@ -41,6 +46,9 @@ const Net = (() => {
   const offerAttempts = new Map();
   // Track which peers we've successfully connected to
   const connectedPeers = new Set();
+  // Peers whose PAIR file we are currently fetching (handshake in flight or
+  // ICE still trickling). We stop fetching once the connection is stable.
+  const activePeers = new Set();
 
   let onDataCallback = null;
   let onPlayerJoinCallback = null;
@@ -84,94 +92,43 @@ const Net = (() => {
     await fetch(`${DB_URL}/${path}.json`, { method: 'DELETE' });
   }
 
-  // ---- Own-file signaling paths ----
-  // Each peer stores ALL its signaling data in its own peer entry:
-  //   rooms/${roomCode}/peers/${localPeerId} = {
-  //     ts, host,
-  //     offers:  { <targetPeerId>: {type, sdp} },
-  //     answers: { <offererPeerId>: {type, sdp} },
-  //     ice:     { <targetPeerId>: { <key>: {candidate} } }
+  // ---- Signaling paths (index + per-pair handshake files) ----
+  // The ROOM INDEX is tiny and is the only thing polled constantly:
+  //   rooms/${roomCode}/peers/${peerId} = true
+  // (bare presence flag — no liveness tracking; dead peers just fail the
+  // handshake and are ignored until their files are deleted)
+  // Each PAIR of peers shares ONE handshake file, named with the offerer's
+  // id first (offerer = lexicographically smaller id, so both sides compute
+  // the same name):
+  //   rooms/${roomCode}/pairs/${offererId}-${responderId} = {
+  //     offer:  { type, sdp },              // written by the OFFERER
+  //     answer: { type, sdp },              // written by the RESPONDER
+  //     ice:    { ${offererId}: { <key>: {candidate} },
+  //               ${responderId}: { <key>: {candidate} } }
   //   }
-  // A peer ONLY writes to its own file. It reads everyone via the single room GET.
-  function myPeerPath() {
-    return `rooms/${roomCode}/peers/${localPeerId}`;
+  // It is fetched ON DEMAND — only while the pair's handshake is in flight
+  // or ICE is still trickling. No per-peer detail records, no heartbeats.
+  function pairPath(a, b) {
+    const [offerer, responder] = a < b ? [a, b] : [b, a];
+    return `rooms/${roomCode}/pairs/${offerer}-${responder}`;
   }
 
-  // ---- Single unified poll: discovery + signaling in one read ----
-  // Every POLL_MS, GET rooms/${roomCode} (one small read). This gives us:
-  //   - All peers' liveness (ts)
-  //   - All peers' offers/answers/ice (stored in their own files)
-  // We process everything from this single read. No separate sig/ subtree.
-  function startPolling() {
-    if (pollTimer) clearInterval(pollTimer);
-    pollTimer = setInterval(async () => {
-      if (!roomCode || !localPeerId) {
-        clearInterval(pollTimer);
-        pollTimer = null;
-        return;
-      }
-      try {
-        const room = await dbGet(`rooms/${roomCode}`);
-        if (!room) return;
+  // ---- Index poll: discovery only (tiny read) ----
+  // Every POLL_MS we GET rooms/${roomCode}/peers. Each entry is a bare
+  // `true` flag (~1 byte each), so this stays tiny even with many players.
+  // We do NOT read the big SDP/ICE blobs here — those live in per-pair
+  // handshake files fetched on demand (see fetchPairFor).
+  // One poll cycle: read the tiny index, clean up vanished peers, and fetch
+  // pair files for any peer whose handshake/ICE is still in flight.
+  async function pollOnce() {
+    if (!roomCode || !localPeerId) return;
+    try {
+        // Read ONLY the tiny index (peers/ = true per peer). The big
+        // SDP/ICE blobs live in per-pair files and are fetched on demand.
+        const peers = await dbGet(`rooms/${roomCode}/peers`);
+        if (!peers) return;
 
-        const peers = room.peers || {};
         const now = Date.now();
-
-        // Prune peers whose ts is older than ROOM_TTL_MS (1 hour)
-        for (const peerId of Object.keys(peers)) {
-          if (peerId === localPeerId) continue;
-          const p = peers[peerId];
-          if (!p || !p.ts) continue;
-          if (now - p.ts > ROOM_TTL_MS) {
-            console.log('Pruning stale peer (>1hr):', peerId);
-            dbDelete(`rooms/${roomCode}/peers/${peerId}`);
-          }
-        }
-
-        // Process each live peer
-        for (const peerId of Object.keys(peers)) {
-          if (peerId === localPeerId) continue;
-          const peerData = peers[peerId];
-          if (!peerData || !peerData.ts) continue;
-          const age = now - peerData.ts;
-          if (age > ROOM_TTL_MS) continue; // will be pruned above
-
-          // --- Handshake logic ---
-          if (!connections.has(peerId)) {
-            if (amIOfferer(peerId)) {
-              // I'm the offerer: create connection + write offer to MY file
-              const attempts = offerAttempts.get(peerId) || 0;
-              if (attempts < MAX_OFFER_ATTEMPTS) {
-                offerAttempts.set(peerId, attempts + 1);
-                await ensureConnection(peerId);
-              }
-            } else {
-              // I'm the responder: check if they wrote an offer for me
-              const theirOffers = peerData.offers || {};
-              const offer = theirOffers[localPeerId];
-              if (offer && offer.sdp) {
-                await handleOffer(peerId, offer);
-              }
-            }
-          } else {
-            // Connection exists — check for answer (if I'm the offerer)
-            const conn = connections.get(peerId);
-            if (conn && !conn.remoteDescSet) {
-              const theirAnswers = peerData.answers || {};
-              const answer = theirAnswers[localPeerId];
-              if (answer && answer.sdp) {
-                await setRemoteAndFlushIce(peerId, new RTCSessionDescription(answer));
-              }
-            }
-          }
-
-          // --- ICE trickle: consume candidates from their file addressed to me ---
-          const theirIce = peerData.ice || {};
-          const myIceFromThem = theirIce[localPeerId];
-          if (myIceFromThem) {
-            await consumeIceCandidates(peerId, myIceFromThem);
-          }
-        }
 
         // Clean up connections to peers that no longer exist in the room
         for (const peerId of Array.from(connections.keys())) {
@@ -180,27 +137,120 @@ const Net = (() => {
             handlePeerDisconnect(peerId);
           }
         }
+
+        // Decide which peers need their PAIR file fetched right now.
+        // A peer is "active" while its handshake is in flight or ICE may
+        // still be trickling. Once stable we stop fetching (steady state).
+        for (const peerId of Object.keys(peers)) {
+          if (peerId === localPeerId) continue;
+
+          const conn = connections.get(peerId);
+          let needsPair = false;
+          if (!conn) {
+            // No connection yet: offerer kicks off the handshake (writes its
+            // offer to the pair file); responder watches the pair file for it.
+            needsPair = true;
+          } else if (!conn.remoteDescSet) {
+            // Remote description not set yet — still exchanging SDP.
+            needsPair = true;
+          } else if (conn.pairUntil && now < conn.pairUntil) {
+            // Recently connected — keep fetching briefly to catch late ICE.
+            needsPair = true;
+          }
+
+          if (needsPair) {
+            if (!activePeers.has(peerId)) activePeers.add(peerId);
+            await fetchPairFor(peerId);
+          } else if (activePeers.has(peerId)) {
+            activePeers.delete(peerId);
+          }
+        }
       } catch (e) {
         console.warn('Poll error:', e);
       }
+  }
+
+  // Start the poll timer (no-op if already running). Does NOT poll immediately
+  // — enterGame() triggers the first poll so we connect as soon as possible.
+  function startPolling() {
+    if (pollTimer) return;
+    pollTimer = setInterval(() => {
+      if (pollingActive) pollOnce();
     }, POLL_MS);
   }
 
-  // ---- Heartbeat: refresh our own ts every 30s ----
-  function startHeartbeat() {
-    if (heartbeatTimer) clearInterval(heartbeatTimer);
-    heartbeatTimer = setInterval(() => {
-      if (!roomCode || !localPeerId) {
-        clearInterval(heartbeatTimer);
-        heartbeatTimer = null;
-        return;
+  // Begin pulling the index + handshaking. Called when the player enters the
+  // game map (after dino selection). Safe to call repeatedly.
+  function enterGame() {
+    if (!roomCode || !localPeerId) return;
+    if (!pollingActive) {
+      pollingActive = true;
+      console.log('Net.enterGame() — starting index poll');
+    }
+    startPolling();
+    pollOnce(); // don't wait up to 4s for the first tick
+  }
+
+  // Stop pulling the index + handshaking. Called when leaving the game map
+  // (back to select/menu). Presence stays registered so the room is kept.
+  function leaveGame() {
+    if (pollingActive) {
+      pollingActive = false;
+      console.log('Net.leaveGame() — pausing index poll');
+    }
+  }
+
+  // ---- On-demand pair fetch: pull the shared handshake file for one peer ----
+  // Called for every "active" peer each poll. Reads ONLY the pair file shared
+  // with that peer (not the whole room), then runs the handshake / ICE logic.
+  async function fetchPairFor(peerId) {
+    const conn = connections.get(peerId);
+
+    // --- No connection yet: start the handshake ---
+    if (!conn) {
+      if (amIOfferer(peerId)) {
+        // OFFERER: kick off the handshake NOW (writes my offer to the pair
+        // file). Do NOT wait for the peer's side — it may be empty until they
+        // respond, and waiting would deadlock the whole exchange.
+        const attempts = offerAttempts.get(peerId) || 0;
+        if (attempts < MAX_OFFER_ATTEMPTS) {
+          offerAttempts.set(peerId, attempts + 1);
+          await ensureConnection(peerId);
+        }
+      } else {
+        // RESPONDER: read the pair file to find the offerer's offer.
+        const pair = await dbGet(pairPath(localPeerId, peerId));
+        const offer = pair && pair.offer;
+        if (offer && offer.sdp) {
+          await handleOffer(peerId, offer);
+        }
       }
-      dbPatch(myPeerPath(), { ts: Date.now() });
-    }, HEARTBEAT_MS);
+      return; // connection created this tick; next poll picks up the rest
+    }
+
+    // --- Connection exists: read the pair file for answer + ICE ---
+    const pair = await dbGet(pairPath(localPeerId, peerId));
+    if (!pair) return;
+
+    // Answer (if I'm the offerer waiting on the responder)
+    if (!conn.remoteDescSet) {
+      const answer = pair.answer;
+      if (answer && answer.sdp) {
+        await setRemoteAndFlushIce(peerId, new RTCSessionDescription(answer));
+        // Give late ICE candidates a short window to arrive after connecting.
+        conn.pairUntil = Date.now() + PAIR_TRICKLE_MS;
+      }
+    }
+
+    // ICE trickle: consume candidates from the pair file written by them
+    const theirIce = (pair.ice || {})[peerId];
+    if (theirIce) {
+      await consumeIceCandidates(peerId, theirIce);
+    }
   }
 
   // ---- Create a peer connection (offerer side) ----
-  // Writes the offer into MY OWN peer file at offers/<targetPeerId>.
+  // Writes the offer into the shared PAIR file at offer.
   async function ensureConnection(peerId) {
     if (connections.has(peerId)) return;
 
@@ -215,8 +265,8 @@ const Net = (() => {
       if (event.candidate) {
         const key = String(iceCounter.get(peerId) || 0);
         iceCounter.set(peerId, (iceCounter.get(peerId) || 0) + 1);
-        // Write to MY file: ice/<targetPeerId>/<key>
-        dbPatch(`${myPeerPath()}/ice/${peerId}/${key}`, {
+        // Write to the PAIR file under MY id: ice/<myPeerId>/<key>
+        dbPatch(`${pairPath(localPeerId, peerId)}/ice/${localPeerId}/${key}`, {
           candidate: event.candidate.toJSON()
         });
       }
@@ -233,17 +283,19 @@ const Net = (() => {
       }
     };
 
-    // Create data channel + offer, write to my own file
+    // Create data channel + offer, write to the shared PAIR file
     const channel = pc.createDataChannel('game');
     setupDataChannel(channel, peerId);
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
     await waitForIceGatheringComplete(pc);
 
-    // Write offer to MY peer file: offers/<targetPeerId>
-    await dbPatch(`${myPeerPath()}/offers/${peerId}`, {
-      type: pc.localDescription.type,
-      sdp: pc.localDescription.sdp
+    // Write offer to the PAIR file: offer
+    await dbPatch(pairPath(localPeerId, peerId), {
+      offer: {
+        type: pc.localDescription.type,
+        sdp: pc.localDescription.sdp
+      }
     });
   }
 
@@ -270,8 +322,8 @@ const Net = (() => {
   }
 
   // ---- Handle an incoming offer (responder side) ----
-  // The offer was found in the OTHER peer's file at offers/<myPeerId>.
-  // We write our answer into OUR OWN file at answers/<offererPeerId>.
+  // The offer was found in the shared PAIR file at offer.
+  // We write our answer back into the same PAIR file at answer.
   async function handleOffer(peerId, offer) {
     if (connections.has(peerId)) return;
 
@@ -288,7 +340,8 @@ const Net = (() => {
       if (event.candidate) {
         const key = String(iceCounter.get(peerId) || 0);
         iceCounter.set(peerId, (iceCounter.get(peerId) || 0) + 1);
-        dbPatch(`${myPeerPath()}/ice/${peerId}/${key}`, {
+        // Write to the PAIR file under MY id: ice/<myPeerId>/<key>
+        dbPatch(`${pairPath(localPeerId, peerId)}/ice/${localPeerId}/${key}`, {
           candidate: event.candidate.toJSON()
         });
       }
@@ -312,10 +365,12 @@ const Net = (() => {
       await pc.setLocalDescription(answer);
       await waitForIceGatheringComplete(pc);
 
-      // Write answer to MY peer file: answers/<offererPeerId>
-      await dbPatch(`${myPeerPath()}/answers/${peerId}`, {
-        type: pc.localDescription.type,
-        sdp: pc.localDescription.sdp
+      // Write answer to the PAIR file: answer
+      await dbPatch(pairPath(localPeerId, peerId), {
+        answer: {
+          type: pc.localDescription.type,
+          sdp: pc.localDescription.sdp
+        }
       });
     } catch (e) {
       console.warn('Failed to handle offer from', peerId, ':', e);
@@ -447,9 +502,12 @@ const Net = (() => {
     iceCounter.delete(peerId);
     offerAttempts.delete(peerId);
     connectedPeers.delete(peerId);
-    // Delete their peer file (they own it, but we clean up on their behalf)
-    if (roomCode) {
+    activePeers.delete(peerId);
+    // Delete their index entry + the pair file shared with them (we clean up
+    // on their behalf; a crashed peer can't do it itself)
+    if (roomCode && localPeerId) {
       dbDelete(`rooms/${roomCode}/peers/${peerId}`);
+      dbDelete(pairPath(localPeerId, peerId));
     }
   }
 
@@ -480,7 +538,7 @@ const Net = (() => {
   // ---- Public init ----
   async function init(code) {
     // CRITICAL: Always disconnect first to clear any lingering timers from previous sessions
-    if (pollTimer || heartbeatTimer) {
+    if (pollTimer) {
       console.log('Init called while already connected — forcing disconnect first');
       disconnect();
     }
@@ -488,41 +546,29 @@ const Net = (() => {
     roomCode = code;
     localPeerId = generatePeerId();
 
-    // Check if room already exists and has active peers
+    // Check if room already exists and has other peers present
     const existing = await dbGet(`rooms/${code}`);
 
     if (!existing) {
       // Brand new room — we're the host
       isHost = true;
     } else {
-      // Room exists — check if it has any active peers (within TTL)
+      // Room exists — host if no other peer is present (ghost entries from
+      // crashed tabs don't count against us; handshakes with them just fail)
       const peers = existing.peers || {};
-      const now = Date.now();
-
-      let hasActivePeers = false;
-      for (const peerId of Object.keys(peers)) {
-        const peerData = peers[peerId];
-        if (peerData && peerData.ts && (now - peerData.ts) < ROOM_TTL_MS) {
-          hasActivePeers = true;
-          break;
-        }
-      }
-
-      // If no active peers, we become the host (rejoining an abandoned room)
-      isHost = !hasActivePeers;
+      const hasOtherPeers = Object.keys(peers).some((id) => id !== localPeerId);
+      isHost = !hasOtherPeers;
     }
 
-    // Register ourselves in the room (our own peer file)
-    await dbPatch(`rooms/${code}/peers/${localPeerId}`, {
-      ts: Date.now(),
-      host: isHost
-    });
+    // Register ourselves in the room index (bare presence flag).
+    // Use PUT — the RTDB REST API rejects a PATCH with a non-object (scalar) body.
+    await dbPut(`rooms/${code}/peers/${localPeerId}`, true);
 
-    // Kick off the single poll + heartbeat
-    startPolling();
-    startHeartbeat();
+    // Stay DORMANT here — no index pulls or handshakes until the player
+    // actually enters the game map (see enterGame()).
+    pollingActive = false;
 
-    console.log('Initialized:', { peerId: localPeerId, isHost, room: code });
+    console.log('Initialized (dormant):', { peerId: localPeerId, isHost, room: code });
     return { peerId: localPeerId, isHost };
   }
 
@@ -537,11 +583,11 @@ const Net = (() => {
   function disconnect() {
     console.log('Net.disconnect() called — clearing all timers and connections');
     if (pollTimer) clearInterval(pollTimer);
-    if (heartbeatTimer) clearInterval(heartbeatTimer);
     pollTimer = null;
-    heartbeatTimer = null;
 
-    for (const peerId of connections.keys()) {
+    // Capture peer ids BEFORE clearing, so we can delete the shared pair files
+    const peerIds = Array.from(connections.keys());
+    for (const peerId of peerIds) {
       sendToPeer(peerId, { type: 'leave' });
       const conn = connections.get(peerId);
       if (conn && conn.pc) conn.pc.close();
@@ -553,11 +599,15 @@ const Net = (() => {
     iceCounter.clear();
     offerAttempts.clear();
     connectedPeers.clear();
+    activePeers.clear();
     isConnected = false;
     isHost = false;
-    // Remove our own peer file (we own it)
+    // Remove our own index entry + every pair file we share with a peer
     if (roomCode && localPeerId) {
       dbDelete(`rooms/${roomCode}/peers/${localPeerId}`);
+      for (const peerId of peerIds) {
+        dbDelete(pairPath(localPeerId, peerId));
+      }
     }
     // Reset state so we don't accidentally reconnect
     roomCode = null;
@@ -567,6 +617,8 @@ const Net = (() => {
 
   return {
     init,
+    enterGame,
+    leaveGame,
     broadcastState,
     getRemotePlayers,
     onData,
