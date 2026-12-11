@@ -45,6 +45,9 @@ body {
 .hero {
   text-align: center;
   animation: fadeUp 0.8s ease both;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
 }
 
 @keyframes fadeUp {
@@ -103,12 +106,13 @@ h1 {
 }
 
 .how-to {
-  margin-top: 36px;
+  margin-top: 28px;
   background: var(--bg-panel);
   border: 1px solid #334155;
   border-radius: 16px;
   padding: 20px 32px;
-  display: inline-block;
+  width: 100%;
+  max-width: 420px;
   text-align: left;
 }
 
