@@ -609,6 +609,10 @@ const Net = (() => {
     if (pollTimer) clearInterval(pollTimer);
     if (signalTimer) clearInterval(signalTimer);
     if (healthCheckTimer) clearInterval(healthCheckTimer);
+    pollTimer = null;
+    signalTimer = null;
+    healthCheckTimer = null;
+    
     for (const peerId of connections.keys()) {
       sendToPeer(peerId, { type: 'leave' });
       const conn = connections.get(peerId);
@@ -620,11 +624,15 @@ const Net = (() => {
     iceBuffer.clear();
     connectedPeers.clear();
     isConnected = false;
+    isHost = false;
     // Remove ourselves from the room + clean up our signaling
     if (roomCode && localPeerId) {
       dbDelete(`rooms/${roomCode}/peers/${localPeerId}`);
       cleanupPeerSignaling(localPeerId);
     }
+    // Reset state so we don't accidentally reconnect
+    roomCode = null;
+    localPeerId = null;
   }
 
   return {

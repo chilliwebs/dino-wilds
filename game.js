@@ -447,6 +447,10 @@ let isHost = false;
 
 playBtn.addEventListener('click', () => {
   ensureMenuMusic();
+  // Disconnect from multiplayer if we were in it
+  if (isMultiplayerMode) {
+    Net.disconnect();
+  }
   isMultiplayerMode = false;
   landing.classList.remove('active');
   selectScreen.classList.add('active');
@@ -494,7 +498,10 @@ joinOrCreateBtn.addEventListener('click', async () => {
 });
 
 backFromRoomBtn.addEventListener('click', () => {
-  // Reset multiplayer state when going back
+  // Disconnect from multiplayer and reset state
+  if (isMultiplayerMode) {
+    Net.disconnect();
+  }
   isMultiplayerMode = false;
   isHost = false;
   currentRoomCode = null;
