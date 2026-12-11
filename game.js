@@ -378,7 +378,7 @@ multiplayerBtn.addEventListener('click', () => {
   roomScreen.classList.add('active');
 });
 
-joinOrCreateBtn.addEventListener('click', () => {
+joinOrCreateBtn.addEventListener('click', async () => {
   let code = roomCodeInput.value.trim().toUpperCase();
   
   // If empty, generate a random code
@@ -388,17 +388,23 @@ joinOrCreateBtn.addEventListener('click', () => {
   }
   
   currentRoomCode = code;
-  
-  // Initialize networking and check if we're host
-  const result = Net.init(code);
-  isHost = result.isHost;
-  isMultiplayerMode = true;
-  
-  // Show status based on host status
-  roomStatusText.textContent = isHost ? 
-    `🏠 Hosting room: ${code} — Share this code with friends!` : 
-    `🔗 Joined room: ${code}`;
+  roomStatusText.textContent = `🔗 Connecting to room: ${code}...`;
   roomStatus.classList.remove('hidden');
+  
+  // Initialize networking (async — checks DB for existing room)
+  try {
+    const result = await Net.init(code);
+    isHost = result.isHost;
+    isMultiplayerMode = true;
+    
+    // Show status based on host status
+    roomStatusText.textContent = isHost ? 
+      `🏠 Hosting room: ${code} — Share this code with friends!` : 
+      `🔗 Joined room: ${code}`;
+  } catch (e) {
+    roomStatusText.textContent = `❌ Connection failed: ${e.message}`;
+    return;
+  }
   
   // After a short delay, go to dino selection
   setTimeout(() => {

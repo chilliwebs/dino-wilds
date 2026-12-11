@@ -1,0 +1,11 @@
+{
+  "rules": {
+    "rooms": {
+      ".read": true,
+      ".write": true,
+      "$roomCode": {
+        ".validate": "newData.hasChildren(['updated']) && (now - newData.child('updated').val() < 3600000)"
+      }
+    }
+  }
+}
