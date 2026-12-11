@@ -212,12 +212,11 @@ h1 {
 
 .touch-dpad {
   position: absolute;
-  /* Keep clear of the bottom edge, including phone safe-area insets */
-  bottom: calc(96px + env(safe-area-inset-bottom, 0px));
-  left: calc(32px + env(safe-area-inset-left, 0px));
+  /* Anchor to bottom-left with safe-area padding so it never gets cut off */
+  bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  left: calc(16px + env(safe-area-inset-left, 0px));
   width: 150px;
   height: 150px;
-  padding-bottom: 8px;
   pointer-events: auto;
 }
 
