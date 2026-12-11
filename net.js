@@ -345,6 +345,10 @@ const Net = (() => {
       case 'state':
         if (remotePlayers.has(peerId)) {
           const rp = remotePlayers.get(peerId);
+          // Detect movement by comparing position delta
+          const dx = Math.abs(data.x - rp.x);
+          const dy = Math.abs(data.y - rp.y);
+          rp.moving = (dx > 0.5 || dy > 0.5);
           rp.x = data.x;
           rp.y = data.y;
           if (data.faceX !== undefined) rp.faceX = data.faceX;

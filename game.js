@@ -911,12 +911,15 @@ function draw() {
     for (const player of remotePlayers) {
       // Look up the dino definition by id, fall back to first playable
       const dinoDef = PLAYABLE_DINOS.find(d => d.id === player.dinoId) || PLAYABLE_DINOS[0];
+      // Animate bob when moving — use elapsed time for smooth cycling
+      const isMoving = player.moving || false;
+      const animBob = isMoving ? elapsed * 10 : 0;
       const remoteDino = {
         x: player.x,
         y: player.y,
         speed: dinoDef.speed || 55,
-        moving: false,
-        bob: 0,
+        moving: isMoving,
+        bob: animBob,
         faceX: player.faceX || 1,
         shape: dinoDef.shape,
         body: dinoDef.body,
