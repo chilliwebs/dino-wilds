@@ -349,6 +349,8 @@ const Net = (() => {
           rp.y = data.y;
           if (data.faceX !== undefined) rp.faceX = data.faceX;
           if (data.dinoId !== undefined) rp.dinoId = data.dinoId;
+          if (data.hunger !== undefined) rp.hunger = data.hunger;
+          if (data.thirst !== undefined) rp.thirst = data.thirst;
           rp.lastUpdate = Date.now();
         }
         break;
@@ -392,9 +394,9 @@ const Net = (() => {
     }
   }
 
-  function broadcastState(x, y, faceX, dinoId) {
+  function broadcastState(x, y, faceX, dinoId, hunger, thirst) {
     for (const peerId of connections.keys()) {
-      sendToPeer(peerId, { type: 'state', x, y, faceX, dinoId });
+      sendToPeer(peerId, { type: 'state', x, y, faceX, dinoId, hunger, thirst });
     }
   }
 

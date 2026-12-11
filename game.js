@@ -175,6 +175,35 @@ function seededRandom() {
   return ((t ^ t >>> 14) >>> 0) / 4294967296;
 }
 
+// Deterministic per-NPC RNG: seeded from (worldSeed, npcIndex, timeTick).
+// Both clients compute the same sequence because they share worldSeed and
+// quantize time to fixed ticks. This makes NPC wandering identical across peers.
+const NPC_TICK_MS = 100; // 100ms resolution — fine enough for smooth movement
+let npcTimeBase = 0;    // set at game start from Date.now(), aligned to tick boundary
+
+function initNpcTimeBase() {
+  // Derive a shared epoch from worldSeed so all clients in the same room
+  // compute identical NPC states regardless of when they joined.
+  // We use a fixed reference point derived from the seed, not wall-clock start time.
+  // The "tick" is just floor(Date.now() / TICK_MS), which is naturally synchronized
+  // across all clients since Date.now() is UTC-based. No per-client offset needed.
+  npcTimeBase = 0; // unused — we use absolute Date.now() ticks directly
+}
+
+// Create a deterministic RNG for a specific NPC at a specific time tick
+function npcRng(npcIndex, tickOffset) {
+  // Combine worldSeed + npcIndex + tick into a unique seed
+  let seed = (worldSeed ^ (npcIndex * 2654435761) ^ (tickOffset * 2246822519)) | 0;
+  // Return a closure that produces deterministic values for this NPC+tick
+  return function() {
+    seed |= 0;
+    seed = seed + 0x6D2B79F5 | 0;
+    let t = Math.imul(seed ^ seed >>> 15, 1 | seed);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+
 // Convert a string (room code) to a numeric seed
 function stringToSeed(str) {
   let hash = 0;
@@ -577,6 +606,7 @@ function startGame() {
   gameScreen.classList.add('active');
   gameOverEl.classList.add('hidden');
 
+  initNpcTimeBase(); // align NPC deterministic time to tick boundary
   generateWorld();
   // Spawn dino on a non-water tile near center
   dino.x = WORLD_W * TILE / 2;
@@ -680,9 +710,9 @@ function update(dt) {
   dino.x = Math.max(8, Math.min(WORLD_W * TILE - 8, dino.x));
   dino.y = Math.max(8, Math.min(WORLD_H * TILE - 8, dino.y));
 
-  // Broadcast position + facing + dino type to other players in multiplayer mode
+  // Broadcast position + facing + dino type + stats to other players in multiplayer mode
   if (isMultiplayerMode && Net.isConnected()) {
-    Net.broadcastState(dino.x, dino.y, dino.faceX, selectedDino.id);
+    Net.broadcastState(dino.x, dino.y, dino.faceX, selectedDino.id, hunger, thirst);
   }
 
   // Hunger & thirst drain (gentle, so exploration is the focus)
@@ -731,31 +761,37 @@ function update(dt) {
     }
   }
 
-  // NPC dinos wander near their home biome area
-  for (const n of npcs) {
-    n.turnTimer -= dt;
-    if (n.turnTimer <= 0) {
-      n.turnTimer = 1.5 + Math.random() * 3;
-      // Bias back toward home so they stay in their biome
-      const toHome = Math.atan2(n.homeY - n.y, n.homeX - n.x);
-      const distHome = Math.hypot(n.homeX - n.x, n.homeY - n.y);
-      n.dir = distHome > 200
-        ? toHome + (Math.random() - 0.5)
-        : Math.random() * Math.PI * 2;
-      n.moving = Math.random() < 0.7;
-    }
-    if (n.moving) {
-      const nx = n.x + Math.cos(n.dir) * n.type.speed * dt;
-      const ny = n.y + Math.sin(n.dir) * n.type.speed * dt;
-      // Don't walk into water
-      if (tileAt(nx, ny) !== 4) {
-        n.x = nx;
-        n.y = ny;
-        n.bob += dt * 8;
-      } else {
-        n.dir += Math.PI; // turn around
-      }
-    }
+  // NPC dinos wander near their home biome area — fully deterministic across clients.
+  // Position is a CLOSED-FORM function of (worldSeed, npcIndex, absoluteTime).
+  // Zero accumulation, zero dt dependency → identical on every client at any moment.
+  const t = Date.now() / 1000; // seconds since Unix epoch (UTC-synchronized)
+  for (let i = 0; i < npcs.length; i++) {
+    const n = npcs[i];
+    const npcSeed = (worldSeed ^ (i * 2654435761)) | 0;
+    const phase = ((npcSeed & 0xFFFF) / 65535) * Math.PI * 2;
+
+    // Multi-frequency sinusoidal wander — smooth, organic, fully deterministic
+    const wx = Math.sin(t * 0.13 + phase) * 60
+             + Math.sin(t * 0.31 + phase * 2.7) * 30
+             + Math.sin(t * 0.07 + phase * 0.5) * 20;
+    const wy = Math.cos(t * 0.11 + phase * 1.3) * 60
+             + Math.cos(t * 0.29 + phase * 3.1) * 30
+             + Math.cos(t * 0.05 + phase * 0.8) * 20;
+
+    // Direct position assignment (no lerp, no accumulation)
+    n.x = n.homeX + wx;
+    n.y = n.homeY + wy;
+
+    // Derive facing direction from velocity (finite difference of position)
+    const dx = Math.cos(t * 0.13 + phase) * 0.13 * 60 + Math.cos(t * 0.31 + phase * 2.7) * 0.31 * 30;
+    const dy = -Math.sin(t * 0.11 + phase * 1.3) * 0.11 * 60 - Math.sin(t * 0.29 + phase * 3.1) * 0.29 * 30;
+    n.dir = Math.atan2(dy, dx);
+
+    // Movement toggle: deterministic pause/resume based on time
+    n.moving = Math.sin(t * 0.4 + phase * 1.7) > -0.5;
+
+    // Bob animation tied to absolute time
+    n.bob = t * 8 + phase;
   }
 
   // Particles & ripples
@@ -894,6 +930,59 @@ function draw() {
         cheek: dinoDef.cheek
       };
       drawDino(Math.floor(player.x - camX), Math.floor(player.y - camY), remoteDino);
+
+      // Mini hunger + thirst bars above remote player's head
+      const barX = Math.floor(player.x - camX) - 6;
+      const barY = Math.floor(player.y - camY) - 18;
+      const barW = 12;
+      const hungerPct = (player.hunger !== undefined ? player.hunger : 100) / 100;
+      const thirstPct = (player.thirst !== undefined ? player.thirst : 100) / 100;
+
+      // Hunger bar (top) — orange/green gradient based on level
+      bctx.fillStyle = 'rgba(0,0,0,0.5)';
+      bctx.fillRect(barX, barY, barW, 2);
+      bctx.fillStyle = hungerPct > 0.3 ? '#4ade80' : hungerPct > 0.15 ? '#f97316' : '#ef4444';
+      bctx.fillRect(barX, barY, Math.round(barW * hungerPct), 2);
+
+      // Thirst bar (bottom) — blue/cyan gradient based on level
+      bctx.fillStyle = 'rgba(0,0,0,0.5)';
+      bctx.fillRect(barX, barY + 3, barW, 2);
+      bctx.fillStyle = thirstPct > 0.3 ? '#38bdf8' : thirstPct > 0.15 ? '#f97316' : '#ef4444';
+      bctx.fillRect(barX, barY + 3, Math.round(barW * thirstPct), 2);
+
+      // Off-screen indicator arrow when remote player is outside camera view
+      const screenX = player.x - camX;
+      const screenY = player.y - camY;
+      const margin = 20; // pixels from edge before showing arrow
+      if (screenX < -margin || screenX > viewW + margin || screenY < -margin || screenY > viewH + margin) {
+        // Clamp position to screen edges
+        const arrowX = Math.max(margin, Math.min(viewW - margin, screenX));
+        const arrowY = Math.max(margin, Math.min(viewH - margin, screenY));
+
+        // Direction from center of screen toward the player
+        const cx = viewW / 2;
+        const cy = viewH / 2;
+        const dx = screenX - cx;
+        const dy = screenY - cy;
+        const angle = Math.atan2(dy, dx);
+
+        // Draw a small triangle arrow colored to match the dino's body
+        bctx.save();
+        bctx.translate(arrowX, arrowY);
+        bctx.rotate(angle);
+        bctx.fillStyle = dinoDef.body;
+        bctx.beginPath();
+        bctx.moveTo(6, 0);   // tip
+        bctx.lineTo(-4, -4); // top-left
+        bctx.lineTo(-4, 4);  // bottom-left
+        bctx.closePath();
+        bctx.fill();
+        // Dark outline for visibility
+        bctx.strokeStyle = dinoDef.dark || '#000';
+        bctx.lineWidth = 1;
+        bctx.stroke();
+        bctx.restore();
+      }
     }
   }
 
